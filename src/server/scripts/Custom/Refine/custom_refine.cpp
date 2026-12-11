@@ -1,0 +1,552 @@
+/*
+ * This file is part of the TrinityCore Project. See AUTHORS file for Copyright information
+ *
+ * This program is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the
+ * Free Software Foundation; either version 2 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+ * more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+// Ragnarok-style equipment refining (+1 .. +15) for a private, offline realm.
+//
+//  - The refine level lives on the item itself as one of our bonus lists (61001 .. 61015). The bonus list raises
+//    the item level (stats, armor and damage scale with it) and puts "+N 강화" under the item name.
+//  - The name colour follows the refine tier through a second bonus list (61101 epic, 61102 legendary,
+//    61103 artifact). It is only added when it is better than the item's own quality.
+//  - Weapons glow from +7 on: the enchant illusion modifier gets an existing enchant visual, so a real enchant
+//    on the weapon is kept.
+//  - Refine stones (9100001 .. 9100003) drop from creatures; the Refine Master (creature 9100000) does the work.
+//  - Chances, failure rule, costs, colour thresholds, glow visuals, drop rates and sounds are read from
+//    worldserver.conf.d/zz-refine.conf (keys Refine.*); ".reload config" applies them in game.
+// Data rows: sql/custom/hotfixes/2026_12_12_00_hotfixes_custom_refine.sql, sql/custom/world/2026_12_12_00_world_custom_refine.sql
+
+#include "ScriptMgr.h"
+#include "Chat.h"
+#include "Config.h"
+#include "Creature.h"
+#include "CreatureAIImpl.h"
+#include "Group.h"
+#include "Item.h"
+#include "ItemTemplate.h"
+#include "Player.h"
+#include "Random.h"
+#include "ScriptedCreature.h"
+#include "ScriptedGossip.h"
+#include "SharedDefines.h"
+#include "WorldSession.h"
+#include <algorithm>
+#include <array>
+#include <string>
+#include <vector>
+
+namespace Refine
+{
+    // Hard limit: the client data (hotfix SQL) has bonus lists for +1 .. +15 only.
+    constexpr uint32 MAX_REFINE_LEVEL = 15;
+
+    constexpr uint32 ITEM_STONE_LOW  = 9100001;
+    constexpr uint32 ITEM_STONE_MID  = 9100002;
+    constexpr uint32 ITEM_STONE_HIGH = 9100003;
+
+    constexpr int32 BONUS_LEVEL_FIRST = 61001;    // 61001 = +1 ... 61015 = +15
+    constexpr int32 BONUS_LEVEL_LAST  = 61015;
+    constexpr int32 BONUS_COLOR_EPIC      = 61101;
+    constexpr int32 BONUS_COLOR_LEGENDARY = 61102;
+    constexpr int32 BONUS_COLOR_ARTIFACT  = 61103;
+
+    constexpr uint32 GOSSIP_ACTION_RULES   = 1000;
+    constexpr uint32 GOSSIP_ACTION_BACK    = 1001;
+    constexpr uint32 GOSSIP_ACTION_SELECT  = 100;  // + equipment slot
+    constexpr uint32 GOSSIP_ACTION_REFINE  = 200;  // + equipment slot
+
+    enum FailMode : uint32
+    {
+        FAIL_KEEP  = 0,    // nothing but the stone is lost
+        FAIL_DOWN  = 1,    // one level down
+        FAIL_RESET = 2     // back to +0
+    };
+
+    // Every number the player may want to tune. Read from worldserver.conf.d/zz-refine.conf on every use,
+    // so ".reload config" in game applies a change without a restart.
+    struct Settings
+    {
+        bool Enabled = true;
+        uint32 MaxLevel = 15;
+        std::array<uint32, MAX_REFINE_LEVEL + 1> Chance = { 0, 100, 100, 100, 100, 90, 85, 80, 70, 60, 50, 45, 40, 35, 30, 25 };
+        uint32 FailMode = FAIL_DOWN;
+        uint32 FailSafeLevel = 4;          // failing at or below this level never loses a level
+        uint32 CostCopper = 500;           // cost = CostCopper * target level * target level
+        uint32 MidStoneFrom = 8;
+        uint32 HighStoneFrom = 13;
+        uint32 EpicFrom = 7;
+        uint32 LegendaryFrom = 12;
+        uint32 ArtifactFrom = 15;
+        std::vector<std::pair<uint32, uint32>> Glow = { { 7, 1894 }, { 10, 1898 }, { 13, 803 }, { 15, 1900 } };   // from level, enchant
+        uint32 DropLow = 60;               // per mille, per kill
+        uint32 DropMid = 20;
+        uint32 DropHigh = 4;
+        uint32 DropMidMinCreatureLevel = 30;
+        uint32 DropHighMinCreatureLevel = 50;
+        uint32 DropEliteMultiplier = 3;
+        bool DropBossStone = true;
+        uint32 SoundSuccess = 888;
+        uint32 SoundGreatSuccess = 8960;
+        uint32 SoundGreatFrom = 10;
+        uint32 SoundFail = 847;
+    };
+
+    std::vector<uint32> ParseNumbers(std::string const& text)
+    {
+        std::vector<uint32> numbers;
+        std::string current;
+        for (char c : text + ",")
+        {
+            if (c >= '0' && c <= '9')
+                current += c;
+            else if (!current.empty())
+            {
+                numbers.push_back(uint32(std::stoul(current)));
+                current.clear();
+            }
+        }
+        return numbers;
+    }
+
+    Settings LoadSettings()
+    {
+        Settings s;
+        auto u = [](char const* name, uint32 def) { return uint32(std::max(0, sConfigMgr->GetIntDefault(name, int32(def), true))); };
+
+        s.Enabled = sConfigMgr->GetBoolDefault("Refine.Enable", s.Enabled, true);
+        s.MaxLevel = std::clamp<uint32>(u("Refine.MaxLevel", s.MaxLevel), 1, MAX_REFINE_LEVEL);
+
+        std::vector<uint32> chances = ParseNumbers(sConfigMgr->GetStringDefault("Refine.Chance", "", true));
+        for (std::size_t i = 0; i < chances.size() && i < MAX_REFINE_LEVEL; ++i)
+            s.Chance[i + 1] = std::min<uint32>(chances[i], 100);
+
+        s.FailMode = std::min<uint32>(u("Refine.FailMode", s.FailMode), FAIL_RESET);
+        s.FailSafeLevel = u("Refine.FailSafeLevel", s.FailSafeLevel);
+        s.CostCopper = u("Refine.Cost", s.CostCopper);
+        s.MidStoneFrom = u("Refine.Stone.MidFrom", s.MidStoneFrom);
+        s.HighStoneFrom = u("Refine.Stone.HighFrom", s.HighStoneFrom);
+        s.EpicFrom = u("Refine.Color.EpicFrom", s.EpicFrom);
+        s.LegendaryFrom = u("Refine.Color.LegendaryFrom", s.LegendaryFrom);
+        s.ArtifactFrom = u("Refine.Color.ArtifactFrom", s.ArtifactFrom);
+
+        std::vector<uint32> glow = ParseNumbers(sConfigMgr->GetStringDefault("Refine.Glow", "", true));
+        if (glow.size() >= 2)
+        {
+            s.Glow.clear();
+            for (std::size_t i = 0; i + 1 < glow.size(); i += 2)
+                s.Glow.emplace_back(glow[i], glow[i + 1]);
+        }
+
+        s.DropLow = u("Refine.Drop.Low", s.DropLow);
+        s.DropMid = u("Refine.Drop.Mid", s.DropMid);
+        s.DropHigh = u("Refine.Drop.High", s.DropHigh);
+        s.DropMidMinCreatureLevel = u("Refine.Drop.MidMinCreatureLevel", s.DropMidMinCreatureLevel);
+        s.DropHighMinCreatureLevel = u("Refine.Drop.HighMinCreatureLevel", s.DropHighMinCreatureLevel);
+        s.DropEliteMultiplier = u("Refine.Drop.EliteMultiplier", s.DropEliteMultiplier);
+        s.DropBossStone = sConfigMgr->GetBoolDefault("Refine.Drop.BossStone", s.DropBossStone, true);
+        s.SoundSuccess = u("Refine.Sound.Success", s.SoundSuccess);
+        s.SoundGreatSuccess = u("Refine.Sound.GreatSuccess", s.SoundGreatSuccess);
+        s.SoundGreatFrom = u("Refine.Sound.GreatFrom", s.SoundGreatFrom);
+        s.SoundFail = u("Refine.Sound.Fail", s.SoundFail);
+        return s;
+    }
+
+    uint32 GetStoneFor(Settings const& s, uint32 targetLevel)
+    {
+        if (targetLevel >= s.HighStoneFrom)
+            return ITEM_STONE_HIGH;
+        if (targetLevel >= s.MidStoneFrom)
+            return ITEM_STONE_MID;
+        return ITEM_STONE_LOW;
+    }
+
+    char const* GetStoneName(uint32 stone)
+    {
+        switch (stone)
+        {
+            case ITEM_STONE_LOW:  return "하급 강화석";
+            case ITEM_STONE_MID:  return "상급 강화석";
+            default:              return "신비한 강화석";
+        }
+    }
+
+    uint64 GetCostFor(Settings const& s, uint32 targetLevel)
+    {
+        return uint64(s.CostCopper) * targetLevel * targetLevel;
+    }
+
+    uint32 GetTierQuality(Settings const& s, uint32 level)
+    {
+        if (level >= s.ArtifactFrom)
+            return ITEM_QUALITY_ARTIFACT;
+        if (level >= s.LegendaryFrom)
+            return ITEM_QUALITY_LEGENDARY;
+        if (level >= s.EpicFrom)
+            return ITEM_QUALITY_EPIC;
+        return ITEM_QUALITY_RARE;
+    }
+
+    int32 GetColorBonus(uint32 quality)
+    {
+        switch (quality)
+        {
+            case ITEM_QUALITY_EPIC:      return BONUS_COLOR_EPIC;
+            case ITEM_QUALITY_LEGENDARY: return BONUS_COLOR_LEGENDARY;
+            case ITEM_QUALITY_ARTIFACT:  return BONUS_COLOR_ARTIFACT;
+            default:                     return 0;
+        }
+    }
+
+    uint32 GetGlowFor(Settings const& s, uint32 level)
+    {
+        uint32 enchant = 0;
+        uint32 bestFrom = 0;
+        for (auto const& [from, enchantId] : s.Glow)
+            if (level >= from && from >= bestFrom)
+            {
+                bestFrom = from;
+                enchant = enchantId;
+            }
+        return enchant;
+    }
+
+    bool IsOurBonus(int32 bonusListId)
+    {
+        return (bonusListId >= BONUS_LEVEL_FIRST && bonusListId <= BONUS_LEVEL_LAST)
+            || bonusListId == BONUS_COLOR_EPIC || bonusListId == BONUS_COLOR_LEGENDARY || bonusListId == BONUS_COLOR_ARTIFACT;
+    }
+
+    uint32 GetLevel(Item const* item)
+    {
+        for (int32 bonusListId : item->GetBonusListIDs())
+            if (bonusListId >= BONUS_LEVEL_FIRST && bonusListId <= BONUS_LEVEL_LAST)
+                return uint32(bonusListId - BONUS_LEVEL_FIRST + 1);
+        return 0;
+    }
+
+    bool IsWeaponSlot(uint8 slot)
+    {
+        return slot == EQUIPMENT_SLOT_MAINHAND || slot == EQUIPMENT_SLOT_OFFHAND || slot == EQUIPMENT_SLOT_RANGED;
+    }
+
+    bool IsRefinable(Item const* item)
+    {
+        ItemTemplate const* proto = item->GetTemplate();
+        if (!proto || proto->GetQuality() < ITEM_QUALITY_RARE)
+            return false;
+        if (proto->GetClass() != ITEM_CLASS_WEAPON && proto->GetClass() != ITEM_CLASS_ARMOR)
+            return false;
+        InventoryType invType = proto->GetInventoryType();
+        return invType != INVTYPE_NON_EQUIP && invType != INVTYPE_BODY && invType != INVTYPE_TABARD;
+    }
+
+    std::string GetItemName(Player const* player, Item const* item)
+    {
+        return item->GetTemplate()->GetName(player->GetSession()->GetSessionDbLocaleIndex());
+    }
+
+    // Puts the item to refine level 'level': swaps our bonus lists, the weapon glow and re-applies the stats.
+    void SetLevel(Settings const& s, Player* player, Item* item, uint8 slot, uint32 level)
+    {
+        std::vector<int32> bonusListIds;
+        for (int32 bonusListId : item->GetBonusListIDs())
+            if (!IsOurBonus(bonusListId))
+                bonusListIds.push_back(bonusListId);
+
+        if (level > 0)
+        {
+            bonusListIds.push_back(BONUS_LEVEL_FIRST + int32(level) - 1);
+            uint32 tierQuality = GetTierQuality(s, level);
+            if (tierQuality > item->GetTemplate()->GetQuality())
+                if (int32 colorBonus = GetColorBonus(tierQuality))
+                    bonusListIds.push_back(colorBonus);
+        }
+
+        bool const equipped = item->IsEquipped();
+        if (equipped)
+            player->_ApplyItemMods(item, slot, false);
+
+        item->SetBonuses(bonusListIds);
+
+        if (IsWeaponSlot(slot))
+            item->SetModifier(ITEM_MODIFIER_ENCHANT_ILLUSION_ALL_SPECS, GetGlowFor(s, level));
+
+        if (equipped)
+        {
+            player->_ApplyItemMods(item, slot, true);
+            player->SetVisibleItemSlot(slot, item);
+        }
+
+        item->SetState(ITEM_CHANGED, player);
+    }
+
+    char const* GetLevelColor(Settings const& s, uint32 level)
+    {
+        switch (GetTierQuality(s, level))
+        {
+            case ITEM_QUALITY_ARTIFACT:  return "|cffe6cc80";
+            case ITEM_QUALITY_LEGENDARY: return "|cffff8000";
+            case ITEM_QUALITY_EPIC:      return "|cffa335ee";
+            default:                     return "|cff0070dd";
+        }
+    }
+}
+
+using namespace Refine;
+
+struct npc_refine_master : public ScriptedAI
+{
+    npc_refine_master(Creature* creature) : ScriptedAI(creature) { }
+
+    void ShowMain(Player* player, Settings const& s)
+    {
+        ClearGossipMenuFor(player);
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (!item || !IsRefinable(item))
+                continue;
+
+            uint32 level = GetLevel(item);
+            std::string text = std::string(GetLevelColor(s, level)) + "+" + std::to_string(level) + " " + GetItemName(player, item) + "|r";
+            if (level >= s.MaxLevel)
+                text += " (최대)";
+            AddGossipItemFor(player, GossipOptionNpc::None, text, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + slot);
+        }
+        AddGossipItemFor(player, GossipOptionNpc::None, "강화 규칙 보기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_RULES);
+        SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
+    }
+
+    void ShowItem(Player* player, Settings const& s, uint8 slot)
+    {
+        Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!item || !IsRefinable(item))
+        {
+            ShowMain(player, s);
+            return;
+        }
+
+        ClearGossipMenuFor(player);
+        uint32 level = GetLevel(item);
+        if (level >= s.MaxLevel)
+        {
+            AddGossipItemFor(player, GossipOptionNpc::None, "이 장비는 이미 최대 단계입니다.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
+        }
+        else
+        {
+            uint32 target = level + 1;
+            uint32 stone = GetStoneFor(s, target);
+            uint64 cost = GetCostFor(s, target);
+            std::string info = "+" + std::to_string(level) + " -> +" + std::to_string(target)
+                + "  성공 확률 " + std::to_string(s.Chance[target]) + "%";
+            AddGossipItemFor(player, GossipOptionNpc::None, info, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + slot);
+            std::string need = std::string("필요: ") + GetStoneName(stone) + " 1개 (가진 개수 "
+                + std::to_string(player->GetItemCount(stone)) + ")";
+            AddGossipItemFor(player, GossipOptionNpc::None, need, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + slot);
+            if (s.Chance[target] < 100 && level > s.FailSafeLevel && s.FailMode != FAIL_KEEP)
+            {
+                char const* warning = s.FailMode == FAIL_RESET ? "|cffff2020실패하면 +0으로 돌아갑니다.|r" : "|cffff2020실패하면 한 단계 내려갑니다.|r";
+                AddGossipItemFor(player, GossipOptionNpc::None, warning, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + slot);
+            }
+
+            std::string popup = GetItemName(player, item) + " 을(를) +" + std::to_string(target) + " 으로 강화할까요?";
+            AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ff00강화한다|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_REFINE + slot, popup, cost, false);
+        }
+        AddGossipItemFor(player, GossipOptionNpc::None, "돌아가기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
+        SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
+    }
+
+    void ShowRules(Player* player, Settings const& s)
+    {
+        ChatHandler handler(player->GetSession());
+        handler.PSendSysMessage("|cffffd100[강화 규칙]|r 희귀(파란색) 이상 무기·방어구를 +%u까지 강화할 수 있습니다.", s.MaxLevel);
+        std::string chances;
+        for (uint32 level = 1; level <= s.MaxLevel; ++level)
+            chances += "+" + std::to_string(level) + ": " + std::to_string(s.Chance[level]) + "%  ";
+        handler.SendSysMessage(chances);
+        handler.PSendSysMessage("하급 강화석: +1~+%u, 상급 강화석: +%u~+%u, 신비한 강화석: +%u부터",
+            s.MidStoneFrom - 1, s.MidStoneFrom, s.HighStoneFrom - 1, s.HighStoneFrom);
+        handler.PSendSysMessage("+%u 보라색, +%u 주황색, +%u 금색.", s.EpicFrom, s.LegendaryFrom, s.ArtifactFrom);
+        ShowMain(player, s);
+    }
+
+    void DoRefine(Player* player, Settings const& s, uint8 slot)
+    {
+        CloseGossipMenuFor(player);
+        ChatHandler handler(player->GetSession());
+
+        Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!item || !IsRefinable(item))
+            return;
+
+        uint32 level = GetLevel(item);
+        if (level >= s.MaxLevel)
+            return;
+
+        uint32 target = level + 1;
+        uint32 stone = GetStoneFor(s, target);
+        uint64 cost = GetCostFor(s, target);
+
+        if (!player->HasItemCount(stone, 1))
+        {
+            handler.PSendSysMessage("|cffff2020%s이(가) 부족합니다.|r", GetStoneName(stone));
+            return;
+        }
+        if (!player->HasEnoughMoney(cost))
+        {
+            handler.SendSysMessage("|cffff2020골드가 부족합니다.|r");
+            return;
+        }
+
+        player->DestroyItemCount(stone, 1, true);
+        player->ModifyMoney(-int64(cost));
+
+        std::string name = GetItemName(player, item);
+        if (urand(1, 100) <= s.Chance[target])
+        {
+            SetLevel(s, player, item, slot, target);
+            handler.PSendSysMessage("%s강화 성공! %s +%u|r", GetLevelColor(s, target), name.c_str(), target);
+            player->PlayDirectSound(target >= s.SoundGreatFrom ? s.SoundGreatSuccess : s.SoundSuccess, player);
+            me->HandleEmoteCommand(EMOTE_ONESHOT_CHEER);
+        }
+        else
+        {
+            uint32 newLevel = level;
+            if (level > s.FailSafeLevel)
+            {
+                if (s.FailMode == FAIL_DOWN)
+                    newLevel = level - 1;
+                else if (s.FailMode == FAIL_RESET)
+                    newLevel = 0;
+            }
+            if (newLevel != level)
+                SetLevel(s, player, item, slot, newLevel);
+            handler.PSendSysMessage("|cffff2020강화 실패... %s +%u|r", name.c_str(), newLevel);
+            player->PlayDirectSound(s.SoundFail, player);
+            me->HandleEmoteCommand(EMOTE_ONESHOT_CRY);
+        }
+    }
+
+    bool OnGossipHello(Player* player) override
+    {
+        Settings const s = LoadSettings();
+        InitGossipMenuFor(player, 0);
+        if (!s.Enabled)
+        {
+            ChatHandler(player->GetSession()).SendSysMessage("지금은 강화를 쉬고 있습니다.");
+            CloseGossipMenuFor(player);
+            return true;
+        }
+        ShowMain(player, s);
+        return true;
+    }
+
+    bool OnGossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
+    {
+        Settings const s = LoadSettings();
+        uint32 const action = player->PlayerTalkClass->GetGossipOptionAction(gossipListId);
+
+        if (!s.Enabled)
+            CloseGossipMenuFor(player);
+        else if (action == GOSSIP_ACTION_RULES)
+            ShowRules(player, s);
+        else if (action == GOSSIP_ACTION_BACK)
+            ShowMain(player, s);
+        else if (action >= GOSSIP_ACTION_REFINE && action < GOSSIP_ACTION_REFINE + EQUIPMENT_SLOT_END)
+            DoRefine(player, s, uint8(action - GOSSIP_ACTION_REFINE));
+        else if (action >= GOSSIP_ACTION_SELECT && action < GOSSIP_ACTION_SELECT + EQUIPMENT_SLOT_END)
+            ShowItem(player, s, uint8(action - GOSSIP_ACTION_SELECT));
+        else
+            CloseGossipMenuFor(player);
+        return true;
+    }
+};
+
+// Refine stones drop from creatures. Bots never get them: when a bot makes the kill, the first real player of its
+// group nearby gets the roll instead.
+class player_refine_stone_drops : public PlayerScript
+{
+public:
+    player_refine_stone_drops() : PlayerScript("player_refine_stone_drops") { }
+
+    static Player* GetRecipient(Player* killer, Creature* killed)
+    {
+        if (!killer->GetSession()->IsBot())
+            return killer;
+
+        Group* group = killer->GetGroup();
+        if (!group)
+            return nullptr;
+
+        for (GroupReference const& ref : group->GetMembers())
+        {
+            Player* member = ref.GetSource();
+            if (member && member->IsInWorld() && !member->GetSession()->IsBot() && member->IsWithinDistInMap(killed, 100.0f))
+                return member;
+        }
+        return nullptr;
+    }
+
+    void OnCreatureKill(Player* killer, Creature* killed) override
+    {
+        if (!killer || !killed || killed->GetCreatureType() == CREATURE_TYPE_CRITTER)
+            return;
+
+        Player* player = GetRecipient(killer, killed);
+        if (!player)
+            return;
+
+        Settings const s = LoadSettings();
+        if (!s.Enabled)
+            return;
+
+        uint32 creatureLevel = killed->GetLevel();
+        if (creatureLevel + 5 < player->GetLevel())   // grey creatures give nothing
+            return;
+
+        uint32 stone = 0;
+        if (s.DropBossStone && (killed->IsDungeonBoss() || killed->isWorldBoss()))
+            stone = creatureLevel >= s.DropHighMinCreatureLevel ? ITEM_STONE_HIGH
+                : (creatureLevel >= s.DropMidMinCreatureLevel ? ITEM_STONE_MID : ITEM_STONE_LOW);
+        else
+        {
+            uint32 const multiplier = killed->IsElite() ? s.DropEliteMultiplier : 1;
+            uint32 const high = creatureLevel >= s.DropHighMinCreatureLevel ? s.DropHigh * multiplier : 0;
+            uint32 const mid = creatureLevel >= s.DropMidMinCreatureLevel ? s.DropMid * multiplier : 0;
+            uint32 const low = s.DropLow * multiplier;
+
+            // per mille, one stone at most
+            uint32 roll = urand(1, 1000);
+            if (roll <= high)
+                stone = ITEM_STONE_HIGH;
+            else if (roll <= high + mid)
+                stone = ITEM_STONE_MID;
+            else if (roll <= high + mid + low)
+                stone = ITEM_STONE_LOW;
+        }
+
+        if (!stone)
+            return;
+
+        if (player->AddItem(stone, 1))
+            ChatHandler(player->GetSession()).PSendSysMessage("|cff1eff00%s을(를) 얻었습니다.|r", GetStoneName(stone));
+    }
+};
+
+void AddSC_custom_refine()
+{
+    RegisterCreatureAI(npc_refine_master);
+    new player_refine_stone_drops();
+}
