@@ -168,6 +168,25 @@ private:
     void CollectAnchors(std::vector<Anchor>& out);
     void PublishParties(uint32 now_ms);
     void DrivePending(uint32 now_ms, std::vector<Anchor> const& anchors);
+    // Raid squads (Fleet/RaidSquads.h, Playerbot.World.Squad.*): enemy bots that come for a real player on a PvP realm.
+    void DriveSquads(uint32 now_ms, std::vector<Anchor> const& anchors);
+    struct Squad
+    {
+        ObjectGuid target;
+        std::vector<uint64> members;
+        uint32 started_ms = 0;
+        uint32 ends_ms = 0;
+        uint32 next_mood_ms = 0;
+        uint32 next_taunt_ms = 0;
+        bool attack = false;
+        bool announced = false;
+        bool ending = false;
+        bool alliance = false;      // the squad's faction
+        std::unordered_set<uint64> geared;
+    };
+    std::vector<Squad> squads_;
+    std::unordered_map<uint64, uint32> squad_next_ms_;   // per target player: when a squad may come next
+    bool squad_query_inflight_ = false;
     void DriveDespawn(uint32 now_ms, std::vector<Anchor> const& anchors);
     void DriveSpawn(uint32 now_ms, std::vector<Anchor> const& anchors);
     void DriveWake(uint32 now_ms, Anchor const& a, uint32 want);

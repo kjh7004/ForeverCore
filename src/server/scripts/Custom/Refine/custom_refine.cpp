@@ -33,6 +33,7 @@
 #include "Chat.h"
 #include "Config.h"
 #include "Creature.h"
+#include "CustomHooks.h"
 #include "DB2Stores.h"
 #include "CreatureAIImpl.h"
 #include "Group.h"
@@ -895,4 +896,24 @@ void AddSC_custom_refine()
     new item_refine_stone();
     RegisterCreatureAI(npc_refine_master);
     new player_refine_stone_drops();
+
+    // Raid squads of the bot module come in refined gear with random options (Playerbot.World.Squad.*).
+    CustomHooks::GearUpRaider = [](Player* bot, uint32 minLevel, uint32 maxLevel)
+    {
+        if (!bot || !maxLevel)
+            return;
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (!item || !item->GetTemplate())
+                continue;
+            uint32 const itemClass = item->GetTemplate()->GetClass();
+            if (itemClass != ITEM_CLASS_WEAPON && itemClass != ITEM_CLASS_ARMOR)
+                continue;
+            if (Refine::GetItemRefineLevel(item) == 0)
+                Refine::SetItemRefineLevel(bot, item, urand(std::min(minLevel, maxLevel), maxLevel));
+            if (Affix::IsEnabled() && Affix::CanHaveAffixes(item) && Affix::GetAffixNames(item).empty())
+                Affix::Roll(bot, item, "습격대");
+        }
+    };
 }

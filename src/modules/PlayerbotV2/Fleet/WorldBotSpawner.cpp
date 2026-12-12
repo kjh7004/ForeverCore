@@ -36,6 +36,9 @@
 #include "TownGatherSource.h"
 #include "WorldFactionMix.h"
 #include "Fleet/WorldPvpConfig.h"
+#include "Fleet/RaidSquads.h"
+#include "Chat.h"
+#include "CustomHooks.h"
 #include "SkyborneIsle.h"
 #include "BotPopulationManager.h"
 #include "BotIdentityRegistry.h"
@@ -1514,6 +1517,231 @@ void WorldBotSpawner::ResetStarterGearOnce(Player* bot)
     CharacterDatabase.PExecute("UPDATE playerbot_v2_character SET world_gear_pending = 0 WHERE character_guid_low = {}", guid_low);
 }
 
+
+// ---- raid squads (습격대) ----------------------------------------------------------------------------------------------------------
+// On a PvP realm, now and then (Squad.IntervalMin per player, Squad.ChancePct) two or three offline pool bots of the enemy faction, of
+// any level in Squad.MinLevel..MaxLevel, log in and are placed in the spawn ring around a real player. Their gear is refined and given
+// random options (CustomHooks::GearUpRaider, set by scripts/Custom/Refine). idle:raid_squad walks them to him; near him, once a minute
+// the squad rolls its mood (Squad.AttackPct: fall on him, else mock him), and the player is told what they say. After Squad.LifeMin, or
+// when he leaves the open world, they log out.
+namespace
+{
+    struct SquadCfg
+    {
+        bool enable = true;
+        uint32 interval_ms = 30u * 60000u, chance = 60, min_size = 2, max_size = 3, min_level = 10, max_level = 60;
+        uint32 attack_pct = 20, life_ms = 20u * 60000u, min_player_level = 1, refine_min = 3, refine_max = 10;
+        bool announce = true;
+    };
+
+    SquadCfg ReadSquadCfg()
+    {
+        auto u = [](char const* k, int32 d) { return uint32(std::max<int32>(0, sConfigMgr->GetIntDefault(k, d, true))); };
+        SquadCfg c;
+        c.enable = sConfigMgr->GetBoolDefault("Playerbot.World.Squad.Enable", true, true);
+        c.interval_ms = std::max<uint32>(1, u("Playerbot.World.Squad.IntervalMin", 30)) * 60000u;
+        c.chance = std::min<uint32>(100, u("Playerbot.World.Squad.ChancePct", 60));
+        c.min_size = std::clamp<uint32>(u("Playerbot.World.Squad.MinSize", 2), 1, 5);
+        c.max_size = std::clamp<uint32>(u("Playerbot.World.Squad.MaxSize", 3), c.min_size, 5);
+        c.min_level = std::clamp<uint32>(u("Playerbot.World.Squad.MinLevel", 10), 1, 60);
+        c.max_level = std::clamp<uint32>(u("Playerbot.World.Squad.MaxLevel", 60), c.min_level, 60);
+        c.attack_pct = std::min<uint32>(100, u("Playerbot.World.Squad.AttackPct", 20));
+        c.life_ms = std::max<uint32>(1, u("Playerbot.World.Squad.LifeMin", 20)) * 60000u;
+        c.min_player_level = u("Playerbot.World.Squad.MinPlayerLevel", 1);
+        c.refine_min = std::min<uint32>(15, u("Playerbot.World.Squad.RefineMin", 3));
+        c.refine_max = std::min<uint32>(15, u("Playerbot.World.Squad.RefineMax", 10));
+        c.announce = sConfigMgr->GetBoolDefault("Playerbot.World.Squad.Announce", true, true);
+        return c;
+    }
+
+    char const* const kSquadTaunts[] = {
+        "ㅋㅋㅋ 여기 약골 하나 있네?",
+        "어이, 길 잃었냐?",
+        "무기는 장식으로 들고 다니는 거냐?",
+        "도망가도 돼. 쫓아가는 게 더 재밌거든.",
+        "네 진영 수도까지 데려다줄까? 시체로.",
+        "와, 그 장비 실화냐? ㅋㅋ",
+        "오늘은 기분이 좋아서 봐준다... 아마도.",
+        "춤이라도 춰 봐, 살려 줄 수도 있어.",
+        "너희 진영은 다 이 모양이냐?",
+        "부활 지점이 어디였더라? 곧 가게 될 텐데.",
+    };
+}
+
+void WorldBotSpawner::DriveSquads(uint32 now_ms, std::vector<Anchor> const& anchors)
+{
+    static SquadCfg cfg;
+    static uint32 cfg_read_ms = 0;
+    if (!cfg_read_ms || getMSTimeDiff(cfg_read_ms, now_ms) >= 15000u)
+    {
+        cfg = ReadSquadCfg();
+        cfg_read_ms = now_ms ? now_ms : 1u;
+    }
+    LiveWorldPvp const pvp = CurrentWorldPvp();
+    bool const realm_ok = cfg.enable && pvp.realm != RealmPvp::None;
+
+    // 1) a new squad for a player whose time has come
+    if (realm_ok && !squad_query_inflight_)
+    {
+        for (Anchor const& a : anchors)
+        {
+            Player* target = ObjectAccessor::FindConnectedPlayer(a.guid);
+            if (!target || !target->IsInWorld() || target->GetSession()->IsBot() || target->GetLevel() < cfg.min_player_level)
+                continue;
+            Map const* m = target->GetMap();
+            if (!m || m->Instanceable() || target->IsInFlight() || ::Playerbot::V2::World::IsVanillaCapitalZone(target->GetZoneId()))
+                continue;
+            uint64 const key = a.guid.GetCounter();
+            if (std::any_of(squads_.begin(), squads_.end(), [&](Squad const& q) { return q.target == a.guid; }))
+                continue;
+            auto [it, fresh] = squad_next_ms_.try_emplace(key, now_ms + cfg.interval_ms / 2);   // the first one after half an interval
+            if (!fresh && int32(now_ms - it->second) < 0)
+                continue;
+            if (fresh)
+                continue;
+            it->second = now_ms + cfg.interval_ms;
+            if (urand(1, 100) > cfg.chance)
+                continue;
+
+            bool const enemy_alliance = !a.alliance;
+            uint32 const size = urand(cfg.min_size, cfg.max_size);
+            squad_query_inflight_ = true;
+            ObjectGuid const target_guid = a.guid;
+            queries_.AddCallback(CharacterDatabase.AsyncQuery(Trinity::StringFormat(
+                "SELECT pv.character_guid_low, c.race FROM playerbot_v2_character pv JOIN characters c ON c.guid = pv.character_guid_low "
+                "WHERE c.level BETWEEN {} AND {} AND c.online = 0 AND pv.distribution_level > 0 ORDER BY RAND() LIMIT 120",
+                cfg.min_level, cfg.max_level).c_str())
+                .WithCallback([this, target_guid, enemy_alliance, size](QueryResult res)
+            {
+                squad_query_inflight_ = false;
+                Squad q;
+                q.target = target_guid;
+                q.alliance = enemy_alliance;
+                uint32 const now = now_ms_;
+                if (res)
+                {
+                    do
+                    {
+                        Field* f = res->Fetch();
+                        uint64 const guid = f[0].GetUInt64();
+                        if (IsAllianceRace(f[1].GetUInt8()) != enemy_alliance || pending_.contains(guid)) continue;
+                        if (Services::Owners().GetOwner(guid).account_id != 0 || ::Playerbot::Pool::IsScenarioBot(guid)) continue;
+                        if (ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(guid))) continue;
+                        if (!Services::SessionMgr().LoginBot(ObjectGuid::Create<HighGuid::Player>(guid)).ok) continue;
+                        pending_[guid] = Pending{ target_guid, now, false };
+                        q.members.push_back(guid);
+                    } while (q.members.size() < size && res->NextRow());
+                }
+                if (q.members.empty())
+                    return;
+                SquadCfg const c = ReadSquadCfg();
+                q.started_ms = now;
+                q.ends_ms = now + c.life_ms;
+                squads_.push_back(std::move(q));
+                TC_LOG_INFO("playerbot.v2", "[squad] {} {} bot(s) of the {} come for player {}", squads_.back().members.size(),
+                            "raiders", enemy_alliance ? "Alliance" : "Horde", target_guid.GetCounter());
+            }));
+            break;   // one query at a time
+        }
+    }
+
+    // 2) the squads that are out
+    std::unordered_map<uint64, ::Playerbot::V2::Squads::Link> links;
+    for (auto it = squads_.begin(); it != squads_.end();)
+    {
+        Squad& q = *it;
+        Player* target = ObjectAccessor::FindConnectedPlayer(q.target);
+        bool const target_ok = target && target->IsInWorld() && target->GetMap() && !target->GetMap()->Instanceable();
+        if (!q.ending && (!realm_ok || !target_ok || int32(now_ms - q.ends_ms) >= 0))
+        {
+            q.ending = true;
+            q.ends_ms = now_ms + 120000u;   // two minutes to finish a fight, then they go whatever happens
+            if (target_ok && q.announced && cfg.announce)
+                ChatHandler(target->GetSession()).SendSysMessage("|cffff2020[습격대]|r 적 습격대가 물러갑니다.");
+        }
+
+        std::vector<Player*> live;
+        for (uint64 guid : q.members)
+            if (Player* bot = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(guid)); bot && bot->IsInWorld())
+                live.push_back(bot);
+
+        if (q.ending)
+        {
+            bool all_gone = true;
+            for (Player* bot : live)
+            {
+                if ((bot->IsInCombat() || bot->IsBeingTeleported()) && int32(now_ms - q.ends_ms) < 0) { all_gone = false; continue; }
+                Services::SessionMgr().LogoutBot(bot->GetGUID());
+            }
+            if (all_gone || int32(now_ms - q.ends_ms) >= 0)
+            {
+                it = squads_.erase(it);
+                continue;
+            }
+            ++it;
+            continue;
+        }
+
+        // gear once the setup is done and it stands in the world
+        float nearest = 1e9f;
+        for (Player* bot : live)
+        {
+            uint64 const id = bot->GetGUID().GetCounter();
+            if (!q.geared.contains(id) && !pending_.contains(id) && owner_.SetupDone(id) && !bot->IsInCombat() && !bot->IsBeingTeleported())
+            {
+                if (CustomHooks::GearUpRaider)
+                    CustomHooks::GearUpRaider(bot, cfg.refine_min, cfg.refine_max);
+                q.geared.insert(id);
+            }
+            if (bot->GetMap() == target->GetMap())
+                nearest = std::min(nearest, bot->GetDistance2d(target));
+        }
+        if (live.empty() && getMSTimeDiff(q.started_ms, now_ms) > 180000u)
+        {
+            it = squads_.erase(it);   // never came (setup failed): drop it
+            continue;
+        }
+
+        // near him: the mood of the minute, the warning, the taunts
+        if (nearest < 45.0f && int32(now_ms - q.next_mood_ms) >= 0)
+        {
+            q.attack = urand(1, 100) <= cfg.attack_pct;
+            q.next_mood_ms = now_ms + 60000u;
+        }
+        if (cfg.announce && nearest < 80.0f && !q.announced)
+        {
+            q.announced = true;
+            std::string names;
+            for (Player* bot : live)
+                names += (names.empty() ? "" : ", ") + bot->GetName() + " (" + std::to_string(bot->GetLevel()) + ")";
+            ChatHandler(target->GetSession()).SendSysMessage("|cffff2020[습격대]|r " + std::string(q.alliance ? "얼라이언스" : "호드")
+                + " 습격대가 나타났습니다! " + names);
+            target->PlayDirectSound(8959, target);   // the PvP warning horn
+        }
+        if (cfg.announce && nearest < 30.0f && int32(now_ms - q.next_taunt_ms) >= 0 && !live.empty())
+        {
+            Player* speaker = live[urand(0, uint32(live.size()) - 1)];
+            std::string const line = q.attack ? "덤벼라!" : kSquadTaunts[urand(0, uint32(std::size(kSquadTaunts)) - 1)];
+            ChatHandler(target->GetSession()).SendSysMessage("|cffff4040[습격대] " + speaker->GetName() + "|r: " + line);
+            q.next_taunt_ms = now_ms + urand(12000u, 25000u);
+        }
+
+        uint8 slot = 0;
+        for (Player* bot : live)
+        {
+            ::Playerbot::V2::Squads::Link l;
+            l.target = q.target.GetCounter();
+            l.map = target->GetMapId();
+            l.x = target->GetPositionX(); l.y = target->GetPositionY(); l.z = target->GetPositionZ();
+            l.attack = q.attack;
+            l.slot = slot++;
+            links[bot->GetGUID().GetCounter()] = l;
+        }
+        ++it;
+    }
+    ::Playerbot::V2::Squads::Board::Get().Publish(std::move(links));
+}
+
 void WorldBotSpawner::DrivePending(uint32 now_ms, std::vector<Anchor> const&)
 {
     for (auto it = pending_.begin(); it != pending_.end();)
@@ -1646,6 +1874,8 @@ void WorldBotSpawner::DriveDespawn(uint32 now_ms, std::vector<Anchor> const& anc
             if (pickup && !leaving_.contains(uint64(id))) pickup->busy = true;   // still being placed: its distance says nothing yet
             return;
         }
+        if (::Playerbot::V2::Squads::Board::Get().Has(uint64(id)))   // a raid squad member: the squad sends it home (DriveSquads)
+            return;
         if (::Playerbot::V2::Travel::SoakBoard::Instance().Has(uint64(id)))   // a soak runner is far from every anchor on purpose
         {
             if (pickup) pickup->busy = true;
@@ -4109,6 +4339,7 @@ void WorldBotSpawner::OnWorldTick(uint32 now_ms)
     }
 
     DrivePending(now_ms, anchors);
+    DriveSquads(now_ms, anchors);
     DriveDespawn(now_ms, keep_anchors);
     // While a step down (or Off) still has world bots logging out, nothing new comes: a new bot would only be logged out again.
     if (drain_until_ms_)

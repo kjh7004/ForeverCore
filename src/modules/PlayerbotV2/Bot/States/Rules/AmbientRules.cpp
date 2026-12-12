@@ -50,6 +50,7 @@
 #include "Bot/ChannelTalk.h"
 #include "Bot/ChannelChat.h"
 #include "Bot/PartyLink.h"
+#include "Fleet/RaidSquads.h"
 #include "Bot/BotRegistry.h"
 #include "Bot/BotBridge.h"
 #include "Fleet/BotPool.h"
@@ -210,6 +211,99 @@ bool WorldPvpAmbushFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView c
     TC_LOG_INFO("playerbot.v2", "[world_pvp] {} lvl={} cls={} zone={} attacks {} {} lvl={} at {:.0f} y, opener {} ({} realm)", s.name(),
                 uint32(s.level()), uint32(s.cls()), s.zone_id(), Services::Registry().has(BotId(best->guid.GetCounter())) ? "bot" : "player",
                 best->guid.GetCounter(), uint32(best->level), best_d, opener, w.realm == F::RealmPvp::Ffa ? "free-for-all" : "PvP");
+    return true;
+}
+
+
+// ---------- idle:raid_squad ----------
+// A member of a raid squad (Fleet/RaidSquads.h) has one job while the squad lasts: go to the player it came for, then either mock him
+// (stand a few yards off, laugh, point, rude gestures) or, when the squad's mood is to attack, fall on him with the class opener. The rule
+// takes every idle tick of a member (returns true), so it does not wander off to quest in between.
+static V2::Squads::Link const* SquadLinkOf(BotSnapshotView const& s, std::shared_ptr<std::unordered_map<std::uint64_t, V2::Squads::Link> const>& keep)
+{
+    keep = V2::Squads::Board::Get().Current();
+    if (!keep || keep->empty())
+        return nullptr;
+    auto const it = keep->find(s.guid().GetCounter());
+    return it != keep->end() ? &it->second : nullptr;
+}
+
+bool RaidSquadGate(BotSnapshotView const& s, BotAI&, GroupSnapshotView const&, uint32)
+{
+    if (s.in_combat() || s.is_casting() || !s.is_alive() || s.in_battleground() || s.is_in_instance())
+        return false;
+    std::shared_ptr<std::unordered_map<std::uint64_t, V2::Squads::Link> const> keep;
+    return SquadLinkOf(s, keep) != nullptr;
+}
+
+bool RaidSquadFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&, BotIntentEmitter& emit, uint32 now_ms)
+{
+    std::shared_ptr<std::unordered_map<std::uint64_t, V2::Squads::Link> const> keep;
+    V2::Squads::Link const* l = SquadLinkOf(s, keep);
+    if (!l)
+        return false;
+    ai.set_last_rule_fired("idle:raid_squad");
+    if (!s.pvp_wanted())
+    {
+        emit.set_pvp(true);
+        return true;
+    }
+    if (l->map != s.map_id())
+        return true;   // the target is elsewhere: wait for the squad to end (the world thread sends it home)
+
+    float bx, by, bz;
+    s.position(bx, by, bz);
+    NearbyUnit const* target = nullptr;
+    for (auto const& u : s.nearby_enemies())
+        if (u.guid.GetCounter() == l->target && u.is_player)
+        {
+            target = &u;
+            break;
+        }
+    float const tx = target ? target->x : l->x, ty = target ? target->y : l->y, tz = target ? target->z : l->z;
+    float const d = std::hypot(tx - bx, ty - by);
+
+    if (target && target->hp > 0 && l->attack && d < 35.0f && target->in_los && !ai.start_attack_recently_refused(l->target, now_ms))
+    {
+        // the class's own first hit, as idle:world_pvp_ambush does
+        bool const in_form = s.has_aura(768) || s.has_aura(5487) || s.has_aura(9634);
+        F::PvpOpener const* list = nullptr;
+        int const n = F::PvpOpeners(s.cls(), in_form, list);
+        bool const has_seal = s.has_aura(21084) || s.has_aura(20375) || s.has_aura(20165) || s.has_aura(20166) || s.has_aura(21082);
+        uint32 opener = 0;
+        for (int i = 0; i < n && !opener; ++i)
+        {
+            F::PvpOpener const& o = list[i];
+            if (d < o.min_yards || d > o.max_yards || (o.needs_seal && !has_seal)) continue;
+            if (s.knows_spell(o.spell) && s.is_ready(o.spell)) opener = o.spell;
+        }
+        bool const melee_too = !opener || opener == 100;
+        if (opener && !emit.cast(opener, target->guid)) opener = 0;
+        if (melee_too || !opener)
+            emit.start_attack(target->guid);
+        return true;
+    }
+
+    // Walk up to him: each member to its own spot around him, a few yards off when mocking, closer when hunting.
+    float const ring = l->attack ? 6.0f : 9.0f;
+    float const angle = float(l->slot) * 2.1f + float(s.bot_id() % 7) * 0.3f;
+    float const px = tx + std::cos(angle) * ring, py = ty + std::sin(angle) * ring;
+    if (std::hypot(px - bx, py - by) > 5.0f)
+    {
+        if (!emit.move_already_emitted(px, py, tz))
+            emit.move_to(px, py, tz, /*run*/ true);
+        return true;
+    }
+
+    // Close by and not attacking: mock him now and then.
+    if (target && target->hp > 0 && now_ms - ai.last_ambient_emote_ms() > 5000u + uint32(s.bot_id() % 5) * 1500u)
+    {
+        static constexpr uint32 kTaunts[] = { EMOTE_ONESHOT_LAUGH, EMOTE_ONESHOT_RUDE, EMOTE_ONESHOT_POINT, EMOTE_ONESHOT_ROAR,
+                                              EMOTE_ONESHOT_CHEER, EMOTE_ONESHOT_LAUGH };
+        emit.face_target(target->guid);
+        emit.perform_emote(kTaunts[urand(0, uint32(std::size(kTaunts)) - 1)], target->guid);
+        ai.set_last_ambient_emote_ms(now_ms);
+    }
     return true;
 }
 
@@ -2495,6 +2589,15 @@ void RegisterAmbientRules(IdleRuleRegistry& r)
         rule.priority = 705;
         rule.gate     = &AssistFriendPvpGate;
         rule.fire     = &AssistFriendPvpFire;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:raid_squad";
+        // Above the friend's PvP defence and the hunt (705/704): a squad member only does the squad's job until it ends.
+        rule.priority = 706;
+        rule.gate     = &RaidSquadGate;
+        rule.fire     = &RaidSquadFire;
         r.register_rule(std::move(rule));
     }
     {

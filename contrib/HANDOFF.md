@@ -129,3 +129,4 @@
 - 사용자 PC zz-9-local.conf: GlobalFill = 1, Bots.ActiveCap = 2000, World.MinLevel 10 / MaxLevel 60.
 - 황금 몬스터: 강화석은 Golden.StoneChancePct 확률, 월드 드랍 장비(전리품 테이블에 있는 착용 시 귀속 무기·방어구, 몹 레벨 -6~+1) Golden.ItemRolls x Golden.ItemChancePct, 등급 비중 Golden.ItemQualityWeights. 받은 장비는 OnPlayerLootItem으로 랜덤 옵션·도감 처리. 빌드 필요.
 - 엘리트 몬스터도 같은 월드 드랍(Elite.StoneChancePct/ItemRolls/ItemChancePct/ItemQualityWeights).
+- 습격대 1단계(Playerbot.World.Squad.*, contrib/squad/zz-squad.conf): WorldBotSpawner::DriveSquads가 PvP 서버에서 플레이어마다 IntervalMin마다 ChancePct로 상대 진영 풀 봇 2~3명을 로그인시켜 근처에 배치, CustomHooks::GearUpRaider(scripts/Custom/Refine에서 설정)로 장비 강화+랜덤 옵션, 1분마다 AttackPct로 공격/놀리기 결정, Fleet/RaidSquads.h 보드로 idle:raid_squad 규칙(우선순위 706)이 이동·도발·공격. LifeMin 뒤 로그아웃. 디스폰 예외. 새 파일: src/server/game/Scripting/CustomHooks.h. 빌드 필요. 2단계(55+ 공격대, 마을·대도시 습격)는 아직.
