@@ -134,3 +134,4 @@
 - 직업별 추가 착용(contrib/proficiency/zz-proficiency.conf, scripts/Custom/Proficiency): 접속 때 무기 기술(레벨 최대치)과 숙련을 줌. Player::CanUseItem 갑옷 종류 검사는 갑옷 숙련이 있으면 통과(코어 수정). 도적: 판금·방패 빼고 전부.
 - 크래시 수정: Player::RemovePet의 ASSERT(현재 우리 펫 번호 불일치, 봇 사냥꾼이 죽고 부활하며 펫 부르기 할 때)를 오류 로그 + 우리 정보 건너뛰기로 바꿈. 빌드 필요.
 - 타이탄의 손아귀: zz-proficiency.conf에 titangrip (SetCanTitanGrip, 양손 도끼/둔기/도검, 패널티 없음). 퀘스트 아이템 드랍 배율 Rate.Drop.Item.Quest(LootStoreItem::Roll, needs_quest, 사용자 PC zz-9-local.conf에 2). 빌드 필요.
+- [미해결 2026-12-12 밤] 습격대가 진짜 플레이어(사용자 guid 3038 "데스")를 노린 경우: 봇들은 로그인(Bot logic attached: Walden/Galenia/Omashan)하지만 이후 "[world] placed"도 "abandon"도 로그가 없음 → 배치(DrivePending)가 안 됨. 봇 대상 습격대는 placed 됨(예: 977 → Iwald, Ithilwen). 다음에 pending_이 어디서 지워지는지(드레인/웨이크/다른 패스), SetupDone 여부, PlaceNear 실패 로그를 확인할 것. 참고: zz-squad.conf 변경은 .reload config가 있어야 적용됨(sConfigMgr 재조회일 뿐).
