@@ -35,6 +35,8 @@
 #include "DB2Stores.h"
 #include "Item.h"
 #include "ItemTemplate.h"
+#include "Group.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "Random.h"
 #include "SharedDefines.h"
@@ -43,6 +45,8 @@
 #include "custom_affix_data.h"
 #include "../Refine/custom_refine.h"
 #include <algorithm>
+#include <cstdio>
+#include <shared_mutex>
 #include <string>
 #include <vector>
 
@@ -312,6 +316,48 @@ namespace Affix
         return std::any_of(rolled.begin(), rolled.end(), [](Rolled const& r) { return r.Tier == TIER_LEGENDARY; });
     }
 
+
+    // A bot found gear with options (or refined): real players hear of it, as Affix.Bot.Announce says
+    // (0 = nobody, 1 = the real players in the bot's group, 2 = every real player online).
+    void TellAboutBot(Player* bot, Item* item, std::vector<Rolled> const& rolled, uint32 refineLevel)
+    {
+        uint32 const mode = Cfg("Affix.Bot.Announce", 2);
+        if (!mode || (rolled.empty() && !refineLevel))
+            return;
+        std::vector<Player*> listeners;
+        if (mode == 1)
+        {
+            if (Group* group = bot->GetGroup())
+                for (GroupReference const& ref : group->GetMembers())
+                    if (Player* member = ref.GetSource(); member && member->IsInWorld() && !member->GetSession()->IsBot())
+                        listeners.push_back(member);
+        }
+        else
+        {
+            std::shared_lock lock(*HashMapHolder<Player>::GetLock());
+            for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+                if (player && player->IsInWorld() && !player->GetSession()->IsBot())
+                    listeners.push_back(player);
+        }
+        ItemTemplate const* proto = item->GetTemplate();
+        char color[16];
+        snprintf(color, sizeof(color), "|c%08x", ItemQualityColors[std::min<uint32>(proto->GetQuality(), MAX_ITEM_QUALITY - 1)]);
+        for (Player* listener : listeners)
+        {
+            std::string line = std::string("|cff80c0ff[봇 ") + bot->GetName() + "]|r " + color + "[";
+            if (refineLevel)
+                line += "+" + std::to_string(refineLevel) + " ";
+            line += std::string(proto->GetName(listener->GetSession()->GetSessionDbLocaleIndex())) + "]|r";
+            for (std::size_t i = 0; i < rolled.size(); ++i)
+                line += std::string(i ? ", " : " 획득: ") + TierColor(rolled[i].Tier) + Describe(rolled[i].EnchantId) + "|r";
+            if (rolled.empty())
+                line += " 획득!";
+            if (HasLegendary(rolled))
+                line += " |cffff8000(전설!)|r";
+            ChatHandler(listener->GetSession()).SendSysMessage(line);
+        }
+    }
+
     bool Roll(Player* player, Item* item, char const* header)
     {
         std::vector<Rolled> rolled = RollFor(item);
@@ -337,8 +383,9 @@ public:
     {
         if (!player || !item || !IsEnabled() || !CanHaveAffixes(item))
             return;
-        // bots get options too, at their own (lower) chances, and are told nothing
+        // bots get options too, at their own (lower) chances; real players hear of it (Affix.Bot.Announce)
         bool const bot = player->GetSession()->IsBot();
+        uint32 refined = 0;
         for (EnchantmentSlot slot : AFFIX_SLOTS)
             if (item->GetEnchantmentId(slot))
                 return;   // already has options or a real random property
@@ -352,6 +399,7 @@ public:
             {
                 uint32 level = uint32(PickWeighted(weights) + 1);
                 Refine::SetItemRefineLevel(player, item, level);
+                refined = level;
                 if (!bot)
                     ChatHandler(player->GetSession()).PSendSysMessage("|cffffd100[강화된 장비]|r %s 이(가) +%u 강화된 채로 나왔습니다!",
                     item->GetTemplate()->GetName(player->GetSession()->GetSessionDbLocaleIndex()), level);
@@ -359,12 +407,19 @@ public:
         }
 
         if (urand(1, 100) > (bot ? Cfg("Affix.Bot.ChancePct", 10) : Cfg("Affix.ChancePct", 100)))
+        {
+            if (bot && refined)
+                TellAboutBot(player, item, {}, refined);
             return;
+        }
 
         std::vector<Rolled> rolled = RollFor(item);
         SetAffixes(player, item, rolled);
         if (bot)
+        {
+            TellAboutBot(player, item, rolled, refined);
             return;
+        }
         Tell(player, item, rolled, "랜덤 옵션");
         if (HasLegendary(rolled))
         {
