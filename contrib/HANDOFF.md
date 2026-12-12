@@ -66,3 +66,19 @@
 - 원하는 것: 날카롭고 타격감 있는 쇳소리
 - 다음 방향: 합성 대신 게임에 원래 있는 실제 녹음 소리(무기 타격·치명타·칼 부딪힘 SoundKit / FileDataID)를 후보로 여러 개 골라,
   애드온에서 /hitfeel 로 번호별로 들어 보고 고르게 하는 "소리 고르기" 기능 만들기. 사용자가 구한 ogg/mp3 를 넣는 방법도 안내
+
+## 2026-12-12 오후 진행 (아직 push 안 함 — 로컬 커밋만. 새 대화라면 아래 내용이 저장소에 없을 수 있음)
+- 서버팩 libmysql.dll 을 8.4.13 으로 교체 (빌드가 8.4.13 헤더로 컴파일됨, 원래 파일 libmysql.dll.bak), bnetserver.exe 도 새 빌드 것으로 (원래 .bak)
+- 강화 NPC 대화 안 되던 원인: Player::CanSeeGossipOn 이 creature_template_gossip 메뉴 없는 NPC 의 말풍선 플래그를 지움
+  → sql/custom/world/2026_12_12_01_world_custom_refine_gossip.sql (gossip_menu 9100000, 서버팩에 넣어 적용 완료)
+- 강화 NPC: 규칙을 대화창 안에 표시, 가방 장비도 강화 목록에, 장비 없으면 안내 (위치 = (bag<<8)|slot 를 gossip action 에)
+- 엘리트 몬스터 (custom_golden.cpp 안): 3배 크기, 생명력/공격력(UnitScript::OnDamage)/경험치(OnGiveXP) 배율, contrib/elite/zz-elite.conf (서버팩에 넣음)
+- 황금 몬스터 기본값: 크기 2배, 골드 2500코퍼 x 레벨 (사용자 서버 설정도 바꿈)
+- 랜덤 옵션 완성 (컴파일 검사 통과, 아직 게임 시험 전):
+  - contrib/affix/gen_affix.py → sql/custom/hotfixes/2026_12_12_01_hotfixes_custom_affix.sql (SpellItemEnchantment 9171000~, 테이블 해시 0xE05AC589)
+    + src/server/scripts/Custom/Affix/custom_affix_data.h
+  - custom_affix.cpp: OnLootItem 에서 PROP_ENCHANTMENT_SLOT_0/1 에 옵션, 15% 확률로 +1~+10 강화된 채 드랍, 봇 제외
+  - 강화 NPC 장비 화면에 옵션 표시 + 골드로 다시 뽑기. 설정 contrib/affix/zz-affix.conf
+  - 확인할 것: 클라이언트 툴팁이 PROP 슬롯 마법부여 이름을 보여 주는지 (안 보이면 채팅/NPC 화면으로는 보임)
+- 클라우드 컴파일 검사: cmake -G Ninja -DSCRIPTS=static -DTOOLS=0 후 ninja <스크립트 .o> 만 빌드
+- 남은 것: 일일 현상금, 보물 상자 (봇 동료 성장은 사용자가 뺌)

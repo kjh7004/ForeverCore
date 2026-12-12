@@ -43,6 +43,8 @@
 #include "ScriptedGossip.h"
 #include "SharedDefines.h"
 #include "WorldSession.h"
+#include "custom_refine.h"
+#include "../Affix/custom_affix.h"
 #include <algorithm>
 #include <array>
 #include <string>
@@ -68,6 +70,7 @@ namespace Refine
     // Item positions travel in the gossip action as (bag << 8) | slot, so equipped gear, the backpack and bags all fit.
     constexpr uint32 GOSSIP_ACTION_SELECT  = 0x10000;  // + position
     constexpr uint32 GOSSIP_ACTION_REFINE  = 0x20000;  // + position
+    constexpr uint32 GOSSIP_ACTION_REROLL  = 0x30000;  // + position: new random options (custom_affix.cpp) for gold
     constexpr uint32 GOSSIP_ACTION_POS_END = 0x10000;
 
     constexpr uint32 MakePos(uint8 bag, uint8 slot) { return (uint32(bag) << 8) | slot; }
@@ -332,6 +335,29 @@ namespace Refine
         Item* item = player->GetItemByPos(PosBag(pos), PosSlot(pos));
         return item && IsRefinable(item) ? item : nullptr;
     }
+
+    std::string MoneyText(uint64 copper)
+    {
+        std::string text;
+        if (copper >= 10000)
+            text += std::to_string(copper / 10000) + "골드";
+        if ((copper / 100) % 100)
+            text += (text.empty() ? "" : " ") + std::to_string((copper / 100) % 100) + "실버";
+        if (text.empty())
+            text = std::to_string(copper) + "코퍼";
+        return text;
+    }
+
+    uint32 GetItemRefineLevel(Item const* item)
+    {
+        return GetLevel(item);
+    }
+
+    void SetItemRefineLevel(Player* player, Item* item, uint32 level)
+    {
+        Settings const s = LoadSettings();
+        SetLevel(s, player, item, std::min(level, s.MaxLevel));
+    }
 }
 
 using namespace Refine;
@@ -404,6 +430,22 @@ struct npc_refine_master : public ScriptedAI
 
             std::string popup = GetItemName(player, item) + " 을(를) +" + std::to_string(target) + " 으로 강화할까요?";
             AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ff00강화한다|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_REFINE + pos, popup, cost, false);
+        }
+
+        if (Affix::IsEnabled() && Affix::CanHaveAffixes(item))
+        {
+            std::vector<std::string> affixes = Affix::GetAffixNames(item);
+            if (affixes.empty())
+                AddGossipItemFor(player, GossipOptionNpc::None, "랜덤 옵션: 없음", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + pos);
+            for (std::string const& affix : affixes)
+                AddGossipItemFor(player, GossipOptionNpc::None, "랜덤 옵션: |cff1eff00" + affix + "|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + pos);
+            if (Affix::IsRerollEnabled())
+            {
+                uint64 rerollCost = Affix::GetRerollCost(item);
+                std::string popup = GetItemName(player, item) + " 의 랜덤 옵션을 다시 뽑을까요? 지금 옵션은 사라집니다.";
+                AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ccff랜덤 옵션 다시 뽑기|r (" + MoneyText(rerollCost) + ")",
+                    GOSSIP_SENDER_MAIN, GOSSIP_ACTION_REROLL + pos, popup, rerollCost, false);
+            }
         }
         AddGossipItemFor(player, GossipOptionNpc::None, "돌아가기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
         SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
@@ -494,6 +536,33 @@ struct npc_refine_master : public ScriptedAI
         }
     }
 
+    void DoReroll(Player* player, Settings const& s, uint32 pos)
+    {
+        Item* item = GetRefinableAt(player, pos);
+        if (!item || !Affix::IsRerollEnabled() || !Affix::CanHaveAffixes(item))
+        {
+            ShowMain(player, s);
+            return;
+        }
+        uint64 cost = Affix::GetRerollCost(item);
+        if (!player->HasEnoughMoney(cost))
+        {
+            ChatHandler(player->GetSession()).SendSysMessage("|cffff2020골드가 부족합니다.|r");
+            ShowItem(player, s, pos);
+            return;
+        }
+        player->ModifyMoney(-int64(cost));
+        if (Affix::Reroll(player, item))
+        {
+            player->GetSession()->SendNotification("전설 옵션!");
+            player->PlayDirectSound(s.SoundGreatSuccess, player);
+            me->HandleEmoteCommand(EMOTE_ONESHOT_CHEER);
+        }
+        else
+            player->PlayDirectSound(s.SoundSuccess, player);
+        ShowItem(player, s, pos);   // stay on the item: easy to roll again
+    }
+
     bool OnGossipHello(Player* player) override
     {
         Settings const s = LoadSettings();
@@ -519,6 +588,8 @@ struct npc_refine_master : public ScriptedAI
             ShowRules(player, s);
         else if (action == GOSSIP_ACTION_BACK)
             ShowMain(player, s);
+        else if (action >= GOSSIP_ACTION_REROLL && action < GOSSIP_ACTION_REROLL + GOSSIP_ACTION_POS_END)
+            DoReroll(player, s, action - GOSSIP_ACTION_REROLL);
         else if (action >= GOSSIP_ACTION_REFINE && action < GOSSIP_ACTION_REFINE + GOSSIP_ACTION_POS_END)
             DoRefine(player, s, action - GOSSIP_ACTION_REFINE);
         else if (action >= GOSSIP_ACTION_SELECT && action < GOSSIP_ACTION_SELECT + GOSSIP_ACTION_POS_END)
