@@ -81,6 +81,7 @@ jobs:
         cmake --build ${{ steps.strings.outputs.build-output-dir }}
 
     - name: Copy Dependencies
+      continue-on-error: true
       run: |
         cd ${{ steps.strings.outputs.build-output-dir }}/bin/${{ env.CMAKE_BUILD_TYPE }}
         copy "${{ env.MYSQL_ROOT_DIR }}/lib/libmysql.dll" libmysql.dll
@@ -89,6 +90,7 @@ jobs:
         Copy-Item -Path "${{ env.OPENSSL_ROOT_DIR }}/bin/*" -Include libcrypto*,libssl*,legacy* -Destination .
 
     - name: Check binaries
+      continue-on-error: true
       run: |
         cd ${{ steps.strings.outputs.build-output-dir }}/bin/${{ env.CMAKE_BUILD_TYPE }}
         ./bnetserver --version

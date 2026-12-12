@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: HitFeel (타격감)
+## Notes: 내 공격이 맞을 때 더 묵직한 타격음과 치명타음을 냅니다. /타격감
+## Version: 2.0.0
+## SavedVariables: HitFeelDB
+## DefaultState: enabled
+
+HitFeel.lua

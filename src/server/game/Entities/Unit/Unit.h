@@ -2108,4 +2108,7 @@ class TC_GAME_API Unit : public WorldObject
         bool _isCombatDisallowed;
 };
 
+// Custom (HitFeel): told of every melee or ranged swing and direct spell hit that deals damage. Set by scripts/Custom/HitFeel.
+TC_GAME_API extern void (*g_HitFeelHook)(Unit* attacker, Unit* victim, bool critical, bool spell);
+
 #endif

@@ -18,6 +18,7 @@
 // This is where scripts' loading functions should be declared:
 void AddClassicScripts();
 void AddSC_custom_refine();
+void AddSC_custom_hitfeel();
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -25,4 +26,5 @@ void AddCustomScripts()
 {
     AddClassicScripts();
     AddSC_custom_refine();
+    AddSC_custom_hitfeel();
 }

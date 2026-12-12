@@ -6001,6 +6001,9 @@ void Unit::ExitAllAreaTriggers()
         at->HandleUnitExit(this);
 }
 
+// Custom (HitFeel): set by scripts/Custom/HitFeel, told of every melee or ranged swing and direct spell hit that deals damage.
+void (*g_HitFeelHook)(Unit* attacker, Unit* victim, bool critical, bool spell) = nullptr;
+
 void Unit::SendSpellNonMeleeDamageLog(SpellNonMeleeDamage const* log)
 {
     DeathRecap::RecordSpellDamage(log);
@@ -6029,6 +6032,9 @@ void Unit::SendSpellNonMeleeDamageLog(SpellNonMeleeDamage const* log)
     WorldPackets::Spells::ContentTuningParams contentTuningParams;
     if (contentTuningParams.GenerateDataForUnits(log->attacker, log->target))
         packet.ContentTuning = contentTuningParams;
+
+    if (g_HitFeelHook && log->attacker && log->damage > 0)
+        g_HitFeelHook(log->attacker, log->target, (log->HitInfo & SPELL_HIT_TYPE_CRIT) != 0, true);
 
     SendCombatLogMessage(&packet);
 }
@@ -6139,6 +6145,9 @@ void Unit::SendAttackStateUpdate(CalcDamageInfo* damageInfo)
     WorldPackets::Spells::ContentTuningParams contentTuningParams;
     if (contentTuningParams.GenerateDataForUnits(damageInfo->Attacker, damageInfo->Target))
         packet.ContentTuning = contentTuningParams;
+
+    if (g_HitFeelHook && damageInfo->Damage > 0)
+        g_HitFeelHook(damageInfo->Attacker, damageInfo->Target, (damageInfo->HitInfo & HITINFO_CRITICALHIT) != 0, false);
 
     SendCombatLogMessage(&packet);
 
