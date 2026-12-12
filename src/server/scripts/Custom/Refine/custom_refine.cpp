@@ -29,6 +29,7 @@
 // Data rows: sql/custom/hotfixes/2026_12_12_00_hotfixes_custom_refine.sql, sql/custom/world/2026_12_12_00_world_custom_refine.sql
 
 #include "ScriptMgr.h"
+#include "Bag.h"
 #include "Chat.h"
 #include "Config.h"
 #include "Creature.h"
@@ -64,8 +65,14 @@ namespace Refine
 
     constexpr uint32 GOSSIP_ACTION_RULES   = 1000;
     constexpr uint32 GOSSIP_ACTION_BACK    = 1001;
-    constexpr uint32 GOSSIP_ACTION_SELECT  = 100;  // + equipment slot
-    constexpr uint32 GOSSIP_ACTION_REFINE  = 200;  // + equipment slot
+    // Item positions travel in the gossip action as (bag << 8) | slot, so equipped gear, the backpack and bags all fit.
+    constexpr uint32 GOSSIP_ACTION_SELECT  = 0x10000;  // + position
+    constexpr uint32 GOSSIP_ACTION_REFINE  = 0x20000;  // + position
+    constexpr uint32 GOSSIP_ACTION_POS_END = 0x10000;
+
+    constexpr uint32 MakePos(uint8 bag, uint8 slot) { return (uint32(bag) << 8) | slot; }
+    constexpr uint8 PosBag(uint32 pos) { return uint8(pos >> 8); }
+    constexpr uint8 PosSlot(uint32 pos) { return uint8(pos & 0xFF); }
 
     enum FailMode : uint32
     {
@@ -236,11 +243,6 @@ namespace Refine
         return 0;
     }
 
-    bool IsWeaponSlot(uint8 slot)
-    {
-        return slot == EQUIPMENT_SLOT_MAINHAND || slot == EQUIPMENT_SLOT_OFFHAND || slot == EQUIPMENT_SLOT_RANGED;
-    }
-
     bool IsRefinable(Item const* item)
     {
         ItemTemplate const* proto = item->GetTemplate();
@@ -258,7 +260,7 @@ namespace Refine
     }
 
     // Puts the item to refine level 'level': swaps our bonus lists, the weapon glow and re-applies the stats.
-    void SetLevel(Settings const& s, Player* player, Item* item, uint8 slot, uint32 level)
+    void SetLevel(Settings const& s, Player* player, Item* item, uint32 level)
     {
         std::vector<int32> bonusListIds;
         for (int32 bonusListId : item->GetBonusListIDs())
@@ -275,12 +277,13 @@ namespace Refine
         }
 
         bool const equipped = item->IsEquipped();
+        uint8 const slot = item->GetSlot();
         if (equipped)
             player->_ApplyItemMods(item, slot, false);
 
         item->SetBonuses(bonusListIds);
 
-        if (IsWeaponSlot(slot))
+        if (item->GetTemplate()->GetClass() == ITEM_CLASS_WEAPON)
             item->SetModifier(ITEM_MODIFIER_ENCHANT_ILLUSION_ALL_SPECS, GetGlowFor(s, level));
 
         if (equipped)
@@ -302,6 +305,33 @@ namespace Refine
             default:                     return "|cff0070dd";
         }
     }
+
+    // Every refinable item the player carries: equipped first, then the backpack, then the bags.
+    std::vector<std::pair<uint32, Item*>> GetRefinableItems(Player* player)
+    {
+        std::vector<std::pair<uint32, Item*>> items;
+        auto add = [&](uint8 bag, uint8 slot)
+        {
+            if (Item* item = player->GetItemByPos(bag, slot))
+                if (IsRefinable(item))
+                    items.emplace_back(MakePos(bag, slot), item);
+        };
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+            add(INVENTORY_SLOT_BAG_0, slot);
+        for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+            add(INVENTORY_SLOT_BAG_0, slot);
+        for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+            if (Bag* container = player->GetBagByPos(bag))
+                for (uint32 slot = 0; slot < container->GetBagSize(); ++slot)
+                    add(bag, uint8(slot));
+        return items;
+    }
+
+    Item* GetRefinableAt(Player* player, uint32 pos)
+    {
+        Item* item = player->GetItemByPos(PosBag(pos), PosSlot(pos));
+        return item && IsRefinable(item) ? item : nullptr;
+    }
 }
 
 using namespace Refine;
@@ -313,26 +343,37 @@ struct npc_refine_master : public ScriptedAI
     void ShowMain(Player* player, Settings const& s)
     {
         ClearGossipMenuFor(player);
-        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        std::vector<std::pair<uint32, Item*>> const items = GetRefinableItems(player);
+        // The gossip window holds at most GOSSIP_MAX_MENU_ITEMS lines; keep room for the rules line.
+        std::size_t const maxShown = GOSSIP_MAX_MENU_ITEMS - 2;
+        std::size_t shown = 0;
+        for (auto const& [pos, item] : items)
         {
-            Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-            if (!item || !IsRefinable(item))
-                continue;
-
+            if (shown++ >= maxShown)
+            {
+                AddGossipItemFor(player, GossipOptionNpc::None, "...장비가 너무 많아 일부만 보입니다.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
+                break;
+            }
             uint32 level = GetLevel(item);
-            std::string text = std::string(GetLevelColor(s, level)) + "+" + std::to_string(level) + " " + GetItemName(player, item) + "|r";
+            std::string text = std::string(item->IsEquipped() ? "[착용] " : "[가방] ")
+                + GetLevelColor(s, level) + "+" + std::to_string(level) + " " + GetItemName(player, item) + "|r";
             if (level >= s.MaxLevel)
                 text += " (최대)";
-            AddGossipItemFor(player, GossipOptionNpc::None, text, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + slot);
+            AddGossipItemFor(player, GossipOptionNpc::None, text, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + pos);
+        }
+        if (items.empty())
+        {
+            AddGossipItemFor(player, GossipOptionNpc::None, "|cffff2020강화할 수 있는 장비가 없습니다.|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
+            AddGossipItemFor(player, GossipOptionNpc::None, "희귀(파란색) 이상 무기·방어구를 착용하거나 가방에 넣어 오세요.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
         }
         AddGossipItemFor(player, GossipOptionNpc::None, "강화 규칙 보기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_RULES);
         SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
     }
 
-    void ShowItem(Player* player, Settings const& s, uint8 slot)
+    void ShowItem(Player* player, Settings const& s, uint32 pos)
     {
-        Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (!item || !IsRefinable(item))
+        Item* item = GetRefinableAt(player, pos);
+        if (!item)
         {
             ShowMain(player, s);
             return;
@@ -351,44 +392,58 @@ struct npc_refine_master : public ScriptedAI
             uint64 cost = GetCostFor(s, target);
             std::string info = "+" + std::to_string(level) + " -> +" + std::to_string(target)
                 + "  성공 확률 " + std::to_string(s.Chance[target]) + "%";
-            AddGossipItemFor(player, GossipOptionNpc::None, info, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + slot);
+            AddGossipItemFor(player, GossipOptionNpc::None, info, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + pos);
             std::string need = std::string("필요: ") + GetStoneName(stone) + " 1개 (가진 개수 "
                 + std::to_string(player->GetItemCount(stone)) + ")";
-            AddGossipItemFor(player, GossipOptionNpc::None, need, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + slot);
+            AddGossipItemFor(player, GossipOptionNpc::None, need, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + pos);
             if (s.Chance[target] < 100 && level > s.FailSafeLevel && s.FailMode != FAIL_KEEP)
             {
                 char const* warning = s.FailMode == FAIL_RESET ? "|cffff2020실패하면 +0으로 돌아갑니다.|r" : "|cffff2020실패하면 한 단계 내려갑니다.|r";
-                AddGossipItemFor(player, GossipOptionNpc::None, warning, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + slot);
+                AddGossipItemFor(player, GossipOptionNpc::None, warning, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + pos);
             }
 
             std::string popup = GetItemName(player, item) + " 을(를) +" + std::to_string(target) + " 으로 강화할까요?";
-            AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ff00강화한다|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_REFINE + slot, popup, cost, false);
+            AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ff00강화한다|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_REFINE + pos, popup, cost, false);
         }
         AddGossipItemFor(player, GossipOptionNpc::None, "돌아가기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
         SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
     }
 
+    // The rules as lines of the gossip window itself (each line just shows this page again).
     void ShowRules(Player* player, Settings const& s)
     {
-        ChatHandler handler(player->GetSession());
-        handler.PSendSysMessage("|cffffd100[강화 규칙]|r 희귀(파란색) 이상 무기·방어구를 +%u까지 강화할 수 있습니다.", s.MaxLevel);
-        std::string chances;
-        for (uint32 level = 1; level <= s.MaxLevel; ++level)
-            chances += "+" + std::to_string(level) + ": " + std::to_string(s.Chance[level]) + "%  ";
-        handler.SendSysMessage(chances);
-        handler.PSendSysMessage("하급 강화석: +1~+%u, 상급 강화석: +%u~+%u, 신비한 강화석: +%u부터",
-            s.MidStoneFrom - 1, s.MidStoneFrom, s.HighStoneFrom - 1, s.HighStoneFrom);
-        handler.PSendSysMessage("+%u 보라색, +%u 주황색, +%u 금색.", s.EpicFrom, s.LegendaryFrom, s.ArtifactFrom);
-        ShowMain(player, s);
+        ClearGossipMenuFor(player);
+        auto line = [&](std::string const& text) { AddGossipItemFor(player, GossipOptionNpc::None, text, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_RULES); };
+
+        line("|cffffd100[강화 규칙]|r 희귀(파란색) 이상 무기·방어구, 최대 +" + std::to_string(s.MaxLevel));
+        for (uint32 from = 1; from <= s.MaxLevel; from += 5)
+        {
+            std::string chances = "성공 확률 ";
+            for (uint32 level = from; level < from + 5 && level <= s.MaxLevel; ++level)
+                chances += " +" + std::to_string(level) + " " + std::to_string(s.Chance[level]) + "%";
+            line(chances);
+        }
+        line("하급 강화석: +1~+" + std::to_string(s.MidStoneFrom - 1));
+        line("상급 강화석: +" + std::to_string(s.MidStoneFrom) + "~+" + std::to_string(s.HighStoneFrom - 1));
+        line("신비한 강화석: +" + std::to_string(s.HighStoneFrom) + "부터");
+        if (s.FailMode == FAIL_KEEP)
+            line("실패하면 강화석과 골드만 잃습니다.");
+        else
+            line(std::string("|cffff2020실패하면 ") + (s.FailMode == FAIL_RESET ? "+0으로 돌아갑니다" : "한 단계 내려갑니다")
+                + " (+" + std::to_string(s.FailSafeLevel) + "까지는 안전)|r");
+        line("이름 색: +" + std::to_string(s.EpicFrom) + " 보라, +" + std::to_string(s.LegendaryFrom) + " 주황, +"
+            + std::to_string(s.ArtifactFrom) + " 금색");
+        AddGossipItemFor(player, GossipOptionNpc::None, "돌아가기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
+        SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
     }
 
-    void DoRefine(Player* player, Settings const& s, uint8 slot)
+    void DoRefine(Player* player, Settings const& s, uint32 pos)
     {
         CloseGossipMenuFor(player);
         ChatHandler handler(player->GetSession());
 
-        Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (!item || !IsRefinable(item))
+        Item* item = GetRefinableAt(player, pos);
+        if (!item)
             return;
 
         uint32 level = GetLevel(item);
@@ -416,7 +471,7 @@ struct npc_refine_master : public ScriptedAI
         std::string name = GetItemName(player, item);
         if (urand(1, 100) <= s.Chance[target])
         {
-            SetLevel(s, player, item, slot, target);
+            SetLevel(s, player, item, target);
             handler.PSendSysMessage("%s강화 성공! %s +%u|r", GetLevelColor(s, target), name.c_str(), target);
             player->PlayDirectSound(target >= s.SoundGreatFrom ? s.SoundGreatSuccess : s.SoundSuccess, player);
             me->HandleEmoteCommand(EMOTE_ONESHOT_CHEER);
@@ -432,7 +487,7 @@ struct npc_refine_master : public ScriptedAI
                     newLevel = 0;
             }
             if (newLevel != level)
-                SetLevel(s, player, item, slot, newLevel);
+                SetLevel(s, player, item, newLevel);
             handler.PSendSysMessage("|cffff2020강화 실패... %s +%u|r", name.c_str(), newLevel);
             player->PlayDirectSound(s.SoundFail, player);
             me->HandleEmoteCommand(EMOTE_ONESHOT_CRY);
@@ -464,10 +519,10 @@ struct npc_refine_master : public ScriptedAI
             ShowRules(player, s);
         else if (action == GOSSIP_ACTION_BACK)
             ShowMain(player, s);
-        else if (action >= GOSSIP_ACTION_REFINE && action < GOSSIP_ACTION_REFINE + EQUIPMENT_SLOT_END)
-            DoRefine(player, s, uint8(action - GOSSIP_ACTION_REFINE));
-        else if (action >= GOSSIP_ACTION_SELECT && action < GOSSIP_ACTION_SELECT + EQUIPMENT_SLOT_END)
-            ShowItem(player, s, uint8(action - GOSSIP_ACTION_SELECT));
+        else if (action >= GOSSIP_ACTION_REFINE && action < GOSSIP_ACTION_REFINE + GOSSIP_ACTION_POS_END)
+            DoRefine(player, s, action - GOSSIP_ACTION_REFINE);
+        else if (action >= GOSSIP_ACTION_SELECT && action < GOSSIP_ACTION_SELECT + GOSSIP_ACTION_POS_END)
+            ShowItem(player, s, action - GOSSIP_ACTION_SELECT);
         else
             CloseGossipMenuFor(player);
         return true;

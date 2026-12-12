@@ -18,6 +18,9 @@
 // Golden monsters: a small share of the hostile creatures that come into the world are golden: bigger, with more
 // health, announced to the players nearby. Killing one pays bonus gold and refine stones. Settings: Golden.*
 // (worldserver.conf.d/zz-golden.conf, ".reload config").
+// Elite monsters: another share become elites: much bigger (3x by default), more health, harder hits, more experience
+// and a reward. A creature is golden or elite, never both. Settings: Elite.* (worldserver.conf.d/zz-elite.conf).
+// The client keeps one name per creature entry, so an elite is told apart by its size and the "엘리트 <name>" notices.
 
 #include "ScriptMgr.h"
 #include "Chat.h"
@@ -29,6 +32,7 @@
 #include "Random.h"
 #include "SharedDefines.h"
 #include "WorldSession.h"
+#include <limits>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -39,16 +43,29 @@ namespace Golden
     constexpr uint32 ITEM_STONE_MID  = 9100002;
     constexpr uint32 ITEM_STONE_HIGH = 9100003;
 
-    struct Info { float Scale; };
+    enum class Kind : uint8 { Golden, Elite };
+    struct Info { float Scale; Kind Type; };
     std::mutex Lock;
     std::unordered_map<ObjectGuid, Info> Monsters;   // golden creatures now in the world
 
     uint32 Cfg(char const* name, int32 def) { return uint32(std::max(0, sConfigMgr->GetIntDefault(name, def, true))); }
 
-    bool IsGolden(Creature const* creature)
+    bool IsKind(Unit const* unit, Kind kind)
     {
+        if (!unit || !unit->IsCreature())
+            return false;
         std::lock_guard lk(Lock);
-        return Monsters.count(creature->GetGUID()) != 0;
+        auto itr = Monsters.find(unit->GetGUID());
+        return itr != Monsters.end() && itr->second.Type == kind;
+    }
+
+    std::string Money(uint64 copper)
+    {
+        std::string text;
+        if (copper >= 10000)
+            text += std::to_string(copper / 10000) + "골드 ";
+        text += std::to_string((copper / 100) % 100) + "실버";
+        return text;
     }
 
     bool CanBeGolden(Creature const* c)
@@ -58,8 +75,6 @@ namespace Golden
         if (c->IsDungeonBoss() || c->isWorldBoss() || c->GetNpcFlags() != 0 || c->GetCreatureType() == CREATURE_TYPE_CRITTER)
             return false;
         if (c->GetLevel() < 5 || c->IsTrigger() || !c->GetMap())
-            return false;
-        if (c->GetMap()->IsDungeon() && !sConfigMgr->GetBoolDefault("Golden.InDungeons", false, true))
             return false;
         return true;
     }
@@ -84,26 +99,41 @@ class creature_golden_spawn : public AllCreatureScript
 public:
     creature_golden_spawn() : AllCreatureScript("creature_golden_spawn") { }
 
+    static void Make(Creature* creature, Golden::Kind kind, float scale, uint32 healthPct)
+    {
+        using namespace Golden;
+        creature->SetObjectScale(creature->GetObjectScale() * scale);
+        uint64 health = creature->GetMaxHealth() * healthPct / 100;
+        creature->SetMaxHealth(health);
+        creature->SetFullHealth();
+        std::lock_guard lk(Lock);
+        Monsters[creature->GetGUID()] = { scale, kind };
+    }
+
     void OnCreatureAddWorld(Creature* creature) override
     {
         using namespace Golden;
-        if (!sConfigMgr->GetBoolDefault("Golden.Enable", true, true) || !CanBeGolden(creature))
+        if (!CanBeGolden(creature) || !creature->IsHostileToPlayers())
             return;
-        if (urand(1, 10000) > Cfg("Golden.ChancePer10000", 50))   // 50 = 0.5%
-            return;
-        if (!creature->IsHostileToPlayers())
-            return;
+        bool const dungeon = creature->GetMap()->IsDungeon();
 
-        float scale = float(Cfg("Golden.ScalePct", 160)) / 100.0f;
-        creature->SetObjectScale(creature->GetObjectScale() * scale);
-        uint64 health = creature->GetMaxHealth() * Cfg("Golden.HealthPct", 300) / 100;
-        creature->SetMaxHealth(health);
-        creature->SetFullHealth();
+        if (sConfigMgr->GetBoolDefault("Golden.Enable", true, true)
+            && (!dungeon || sConfigMgr->GetBoolDefault("Golden.InDungeons", false, true))
+            && urand(1, 10000) <= Cfg("Golden.ChancePer10000", 50))   // 50 = 0.5%
         {
-            std::lock_guard lk(Lock);
-            Monsters[creature->GetGUID()] = { scale };
+            Make(creature, Kind::Golden, float(Cfg("Golden.ScalePct", 160)) / 100.0f, Cfg("Golden.HealthPct", 300));
+            Announce(creature, "황금 " + creature->GetName() + "이(가) 근처에 나타났습니다!", float(Cfg("Golden.AnnounceRange", 120)));
+            return;
         }
-        Announce(creature, "황금 " + creature->GetName() + "이(가) 근처에 나타났습니다!", float(Cfg("Golden.AnnounceRange", 120)));
+
+        if (sConfigMgr->GetBoolDefault("Elite.Enable", true, true)
+            && (!dungeon || sConfigMgr->GetBoolDefault("Elite.InDungeons", false, true))
+            && urand(1, 10000) <= Cfg("Elite.ChancePer10000", 100))   // 100 = 1%
+        {
+            Make(creature, Kind::Elite, float(Cfg("Elite.ScalePct", 300)) / 100.0f, Cfg("Elite.HealthPct", 400));
+            if (sConfigMgr->GetBoolDefault("Elite.Announce", true, true))
+                Announce(creature, "엘리트 " + creature->GetName() + "이(가) 근처에 나타났습니다!", float(Cfg("Elite.AnnounceRange", 120)));
+        }
     }
 
     void OnCreatureRemoveWorld(Creature* creature) override
@@ -140,36 +170,63 @@ public:
         if (!killer || !killed)
             return;
 
-        float scale = 1.0f;
+        Info info;
         {
             std::lock_guard lk(Lock);
             auto itr = Monsters.find(killed->GetGUID());
             if (itr == Monsters.end())
                 return;
-            scale = itr->second.Scale;
+            info = itr->second;
             Monsters.erase(itr);   // the respawn is a normal creature again
         }
-        killed->SetObjectScale(killed->GetObjectScale() / scale);
+        killed->SetObjectScale(killed->GetObjectScale() / info.Scale);
 
         Player* player = GetRecipient(killer, killed);
         if (!player)
             return;
 
-        uint64 gold = uint64(Cfg("Golden.GoldPerLevel", 500)) * killed->GetLevel();   // copper
-        player->ModifyMoney(int64(gold));
+        char const* prefix = info.Type == Kind::Golden ? "Golden." : "Elite.";
+        auto key = [prefix](char const* name) { return std::string(prefix) + name; };
+
+        uint64 gold = uint64(Cfg(key("GoldPerLevel").c_str(), info.Type == Kind::Golden ? 500 : 300)) * killed->GetLevel();   // copper
+        if (gold)
+            player->ModifyMoney(int64(gold));
 
         uint32 level = killed->GetLevel();
         uint32 stone = level >= 50 ? ITEM_STONE_HIGH : (level >= 30 ? ITEM_STONE_MID : ITEM_STONE_LOW);
-        uint32 count = Cfg("Golden.Stones", 2);
+        uint32 count = Cfg(key("Stones").c_str(), info.Type == Kind::Golden ? 2 : 1);
         if (count)
             player->AddItem(stone, count);
 
-        player->GetSession()->SendNotification("황금 몬스터 처치!");
-        std::string line = "|cffffd100[황금 몬스터]|r 보너스 " + std::to_string(gold / 10000) + "골드 " + std::to_string((gold / 100) % 100) + "실버";
+        std::string const title = info.Type == Kind::Golden ? "황금 몬스터" : "엘리트 몬스터";
+        player->GetSession()->SendNotification("%s 처치!", title.c_str());
+        std::string line = "|cffffd100[" + title + "]|r " + killed->GetName() + " 처치";
+        if (gold)
+            line += ", 보너스 " + Money(gold);
         if (count)
             line += std::string(", ") + (stone == ITEM_STONE_HIGH ? "신비한" : (stone == ITEM_STONE_MID ? "상급" : "하급")) + " 강화석 " + std::to_string(count) + "개";
         ChatHandler(player->GetSession()).SendSysMessage(line);
-        player->PlayDirectSound(Cfg("Golden.Sound", 8960), player);
+        player->PlayDirectSound(Cfg(key("Sound").c_str(), 8960), player);
+    }
+
+    // Elites give more experience (Elite.XpPct, 200 = double).
+    void OnGiveXP(Player* /*player*/, uint32& amount, Unit* victim) override
+    {
+        if (Golden::IsKind(victim, Golden::Kind::Elite))
+            amount = uint32(uint64(amount) * Golden::Cfg("Elite.XpPct", 200) / 100);
+    }
+};
+
+// Elites hit harder: every hit they deal is scaled by Elite.DamagePct (200 = double).
+class unit_elite_damage : public UnitScript
+{
+public:
+    unit_elite_damage() : UnitScript("unit_elite_damage") { }
+
+    void OnDamage(Unit* attacker, Unit* /*victim*/, uint32& damage) override
+    {
+        if (damage && Golden::IsKind(attacker, Golden::Kind::Elite))
+            damage = uint32(std::min<uint64>(uint64(damage) * Golden::Cfg("Elite.DamagePct", 200) / 100, std::numeric_limits<uint32>::max()));
     }
 };
 
@@ -177,4 +234,5 @@ void AddSC_custom_golden()
 {
     new creature_golden_spawn();
     new player_golden_kill();
+    new unit_elite_damage();
 }
