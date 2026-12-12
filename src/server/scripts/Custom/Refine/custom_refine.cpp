@@ -33,6 +33,7 @@
 #include "Chat.h"
 #include "Config.h"
 #include "Creature.h"
+#include "DB2Stores.h"
 #include "CreatureAIImpl.h"
 #include "Group.h"
 #include "Item.h"
@@ -71,6 +72,10 @@ namespace Refine
     constexpr int32 BONUS_COLOR_ARTIFACT  = 61103;
     // Item level is its own list (hotfix 2026_12_12_05): 61300 + k raises it by k (1 .. 45), chosen so the item stays under
     // Refine.ItemLevelCap (the Classic damage / armor tables end at 100). Lists 61001-61015 only carry the "+N" name suffix.
+    // Glow: a no-effect permanent enchantment per Classic weapon glow (hotfix 2026_12_12_06), ID = base + ItemVisual. The Forever
+    // client ignores the enchant illusion modifier; a weapon glows from its permanent enchantment, as Crusader does.
+    constexpr uint32 GLOW_ENCHANT_BASE = 9174000;
+    constexpr uint32 GLOW_ENCHANT_LAST = 9174999;
     constexpr int32 BONUS_ITEM_LEVEL_BASE = 61300;
     constexpr uint32 BONUS_ITEM_LEVEL_MAX = 45;
 
@@ -320,7 +325,19 @@ namespace Refine
         item->SetBonuses(bonusListIds);
 
         if (item->GetTemplate()->GetClass() == ITEM_CLASS_WEAPON)
-            item->SetModifier(ITEM_MODIFIER_ENCHANT_ILLUSION_ALL_SPECS, GetGlowFor(s, level));
+        {
+            uint32 const glow = GetGlowFor(s, level);
+            item->SetModifier(ITEM_MODIFIER_ENCHANT_ILLUSION_ALL_SPECS, glow);
+
+            // the glow the client draws: our "강화의 빛" in the permanent slot, unless the weapon has a real enchantment there
+            uint32 glowEnchant = 0;
+            if (SpellItemEnchantmentEntry const* source = sSpellItemEnchantmentStore.LookupEntry(glow))
+                if (source->ItemVisual && sSpellItemEnchantmentStore.LookupEntry(GLOW_ENCHANT_BASE + source->ItemVisual))
+                    glowEnchant = GLOW_ENCHANT_BASE + source->ItemVisual;
+            uint32 const current = item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT);
+            if ((!current || (current >= GLOW_ENCHANT_BASE && current <= GLOW_ENCHANT_LAST)) && current != glowEnchant)
+                item->SetEnchantment(PERM_ENCHANTMENT_SLOT, glowEnchant, 0, 0);   // between the _ApplyItemMods calls, which handle enchantments
+        }
 
         if (equipped)
         {

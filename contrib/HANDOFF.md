@@ -114,4 +114,7 @@
 - 아이템 레벨 100 초과 시 서버 크래시 (ItemDamageOneHand AssertEntry, 클래식 표 1~100): hotfix 2026_12_12_05 로 강화 목록의
   아이템 레벨 줄 끔 + 61301~61345 (아이템 레벨 +k) 목록 새로 만듦. 코드: SetLevel 이 상한(Refine.ItemLevelCap 100) 안에서 61300+k 추가,
   접속 시 강화 장비 다시 맞춤, ItemTemplate::GetArmor/GetTableDPS 에서 표 끝으로 자름 (코어 안전장치). 이 코드는 다음 빌드 필요
+- 무기 빛: 환영 수정자(ITEM_MODIFIER_ENCHANT_ILLUSION) 는 포에버 클라이언트가 무시함 (같은 무기와 외형 똑같음) →
+  효과 없는 "강화의 빛" 마법부여 9174000+ItemVisual (hotfix 2026_12_12_06, 23개) 을 영구 마법부여 칸에 (비었거나 우리 것일 때만). 다음 빌드 필요
+- 이름 "+7 서리수호검" 보라색 확인됨 (type 5 접미사 + 품질 보너스 동작)
 
