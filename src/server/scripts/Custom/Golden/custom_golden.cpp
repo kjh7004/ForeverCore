@@ -153,7 +153,7 @@ public:
 
 namespace GoldenDrops
 {
-    // Golden monsters drop world-drop gear: bind-on-equip weapons and armor that some creature or reference loot table can drop,
+    // Golden and elite monsters drop world-drop gear: bind-on-equip weapons and armor that some creature or reference loot table can drop,
     // near the monster's level. Gathered once at startup.
     struct Candidate { uint32 Entry; uint32 Level; uint32 Quality; };
     std::vector<Candidate> Pool;
@@ -185,11 +185,11 @@ namespace GoldenDrops
     }
 
     // A random world-drop item for a monster of 'level' (0 = none near that level).
-    uint32 Pick(uint32 level)
+    uint32 Pick(uint32 level, std::string const& weightsKey)
     {
         std::vector<uint32> weights;
         {
-            std::string text = sConfigMgr->GetStringDefault("Golden.ItemQualityWeights", "70 25 5", true);
+            std::string text = sConfigMgr->GetStringDefault(weightsKey, "70 25 5", true);
             uint32 n = 0; bool any = false;
             for (char c : text + " ")
             {
@@ -227,7 +227,7 @@ namespace GoldenDrops
         ItemPosCountVec dest;
         if (player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, entry, 1) != EQUIP_ERR_OK)
         {
-            ChatHandler(player->GetSession()).SendSysMessage("|cffff2020가방이 가득 차서 황금 몬스터의 장비를 받지 못했습니다.|r");
+            ChatHandler(player->GetSession()).SendSysMessage("|cffff2020가방이 가득 차서 몬스터의 장비를 받지 못했습니다.|r");
             return "";
         }
         Item* item = player->StoreNewItem(dest, entry, true, GenerateItemRandomBonusListId(entry));
@@ -300,19 +300,18 @@ public:
         uint32 level = killed->GetLevel();
         uint32 stone = level >= 50 ? ITEM_STONE_HIGH : (level >= 30 ? ITEM_STONE_MID : ITEM_STONE_LOW);
         uint32 count = Cfg(key("Stones").c_str(), info.Type == Kind::Golden ? 2 : 1);
-        // golden: the stones are a chance, like the rest of its loot
-        if (info.Type == Kind::Golden && urand(1, 100) > Cfg("Golden.StoneChancePct", 50))
+        // the stones are a chance, like the rest of the loot
+        if (urand(1, 100) > Cfg(key("StoneChancePct").c_str(), 50))
             count = 0;
         if (count)
             player->AddItem(stone, count);
 
         std::vector<std::string> drops;
-        if (info.Type == Kind::Golden)
-            for (uint32 i = 0, rolls = std::min<uint32>(Cfg("Golden.ItemRolls", 3), 10); i < rolls; ++i)
-                if (urand(1, 100) <= Cfg("Golden.ItemChancePct", 50))
-                    if (uint32 entry = GoldenDrops::Pick(level))
-                        if (std::string name = GoldenDrops::Give(player, entry); !name.empty())
-                            drops.push_back(name);
+        for (uint32 i = 0, rolls = std::min<uint32>(Cfg(key("ItemRolls").c_str(), 3), 10); i < rolls; ++i)
+            if (urand(1, 100) <= Cfg(key("ItemChancePct").c_str(), 50))
+                if (uint32 entry = GoldenDrops::Pick(level, key("ItemQualityWeights")))
+                    if (std::string name = GoldenDrops::Give(player, entry); !name.empty())
+                        drops.push_back(name);
 
         std::string const title = info.Type == Kind::Golden ? "황금 몬스터" : "엘리트 몬스터";
         player->GetSession()->SendNotification("%s 처치!", title.c_str());
