@@ -69,6 +69,10 @@ namespace Refine
     constexpr int32 BONUS_COLOR_EPIC      = 61101;
     constexpr int32 BONUS_COLOR_LEGENDARY = 61102;
     constexpr int32 BONUS_COLOR_ARTIFACT  = 61103;
+    // Item level is its own list (hotfix 2026_12_12_05): 61300 + k raises it by k (1 .. 45), chosen so the item stays under
+    // Refine.ItemLevelCap (the Classic damage / armor tables end at 100). Lists 61001-61015 only carry the "+N" name suffix.
+    constexpr int32 BONUS_ITEM_LEVEL_BASE = 61300;
+    constexpr uint32 BONUS_ITEM_LEVEL_MAX = 45;
 
     constexpr uint32 GOSSIP_ACTION_RULES   = 1000;
     constexpr uint32 GOSSIP_ACTION_BACK    = 1001;
@@ -124,6 +128,8 @@ namespace Refine
         uint32 SoundGreatSuccess = 8960;
         uint32 SoundGreatFrom = 10;
         uint32 SoundFail = 847;
+        std::array<uint32, MAX_REFINE_LEVEL + 1> ItemLevel = { 0, 1, 2, 3, 4, 6, 8, 10, 13, 16, 19, 23, 27, 32, 38, 45 };
+        uint32 ItemLevelCap = 100;
         bool CombineEnabled = true;
         uint32 CombineCount = 3;           // stones of one grade for one of the next grade
     };
@@ -185,6 +191,10 @@ namespace Refine
         s.SoundGreatSuccess = u("Refine.Sound.GreatSuccess", s.SoundGreatSuccess);
         s.SoundGreatFrom = u("Refine.Sound.GreatFrom", s.SoundGreatFrom);
         s.SoundFail = u("Refine.Sound.Fail", s.SoundFail);
+        std::vector<uint32> itemLevels = ParseNumbers(sConfigMgr->GetStringDefault("Refine.ItemLevel", "", true));
+        for (std::size_t i = 0; i < itemLevels.size() && i < MAX_REFINE_LEVEL; ++i)
+            s.ItemLevel[i + 1] = std::min<uint32>(itemLevels[i], BONUS_ITEM_LEVEL_MAX);
+        s.ItemLevelCap = u("Refine.ItemLevelCap", s.ItemLevelCap);
         s.CombineEnabled = sConfigMgr->GetBoolDefault("Refine.Combine.Enable", s.CombineEnabled, true);
         s.CombineCount = std::max<uint32>(2, u("Refine.Combine.Count", s.CombineCount));
         return s;
@@ -252,6 +262,7 @@ namespace Refine
     bool IsOurBonus(int32 bonusListId)
     {
         return (bonusListId >= BONUS_LEVEL_FIRST && bonusListId <= BONUS_LEVEL_LAST)
+            || (bonusListId > BONUS_ITEM_LEVEL_BASE && bonusListId <= BONUS_ITEM_LEVEL_BASE + int32(BONUS_ITEM_LEVEL_MAX))
             || bonusListId == BONUS_COLOR_EPIC || bonusListId == BONUS_COLOR_LEGENDARY || bonusListId == BONUS_COLOR_ARTIFACT;
     }
 
@@ -290,6 +301,11 @@ namespace Refine
         if (level > 0)
         {
             bonusListIds.push_back(BONUS_LEVEL_FIRST + int32(level) - 1);
+            uint32 const baseItemLevel = item->GetTemplate()->GetBaseItemLevel();
+            uint32 add = std::min(s.ItemLevel[std::min(level, MAX_REFINE_LEVEL)], BONUS_ITEM_LEVEL_MAX);
+            add = baseItemLevel < s.ItemLevelCap ? std::min(add, s.ItemLevelCap - baseItemLevel) : 0;
+            if (add)
+                bonusListIds.push_back(BONUS_ITEM_LEVEL_BASE + int32(add));
             uint32 tierQuality = GetTierQuality(s, level);
             if (tierQuality > item->GetTemplate()->GetQuality())
                 if (int32 colorBonus = GetColorBonus(tierQuality))
@@ -832,8 +848,27 @@ public:
     }
 };
 
+// At login, refined gear is set again: picks up a changed Refine.ItemLevel / ItemLevelCap and fixes items refined before
+// the item level got its own bonus lists.
+class player_refine_login : public PlayerScript
+{
+public:
+    player_refine_login() : PlayerScript("player_refine_login") { }
+
+    void OnLogin(Player* player, bool /*firstLogin*/) override
+    {
+        if (player->GetSession()->IsBot())
+            return;
+        Settings const s = LoadSettings();
+        for (auto const& [pos, item] : GetRefinableItems(player))
+            if (uint32 level = GetLevel(item))
+                SetLevel(s, player, item, std::min(level, s.MaxLevel));
+    }
+};
+
 void AddSC_custom_refine()
 {
+    new player_refine_login();
     new item_refine_stone();
     RegisterCreatureAI(npc_refine_master);
     new player_refine_stone_drops();

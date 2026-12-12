@@ -149,6 +149,10 @@ char const* ItemTemplate::GetDefaultLocaleName() const
 
 uint32 ItemTemplate::GetArmor(uint32 itemLevel) const
 {
+    // Custom (refine): the Classic armor tables stop at item level 100; a higher level uses the last row instead of no armor
+    if (sItemArmorTotalStore.GetNumRows() && itemLevel >= sItemArmorTotalStore.GetNumRows())
+        itemLevel = sItemArmorTotalStore.GetNumRows() - 1;
+
     uint32 quality = ItemQualities(GetQuality()) != ITEM_QUALITY_HEIRLOOM ? ItemQualities(GetQuality()) : ITEM_QUALITY_RARE;
     if (quality > ITEM_QUALITY_ARTIFACT)
         return 0;
@@ -209,6 +213,11 @@ uint32 ItemTemplate::GetArmor(uint32 itemLevel) const
 
 float ItemTemplate::GetTableDPS(uint32 itemLevel) const
 {
+    // Custom (refine): the Classic damage tables stop at item level 100 and are read with AssertEntry; never look past the end
+    // (a refined item above it crashed the server on equip)
+    if (sItemDamageOneHandStore.GetNumRows() && itemLevel >= sItemDamageOneHandStore.GetNumRows())
+        itemLevel = sItemDamageOneHandStore.GetNumRows() - 1;
+
     uint32 quality = ItemQualities(GetQuality()) != ITEM_QUALITY_HEIRLOOM ? ItemQualities(GetQuality()) : ITEM_QUALITY_RARE;
     if (GetClass() != ITEM_CLASS_WEAPON || quality > ITEM_QUALITY_ARTIFACT)
         return 0.0f;

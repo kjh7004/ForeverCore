@@ -108,3 +108,10 @@
   g++ -std=c++20 (src/common, shared, database, game/DataStores, game/Miscellaneous 의 -I 전부, dep/fmt/include, /usr/include/mysql, build/, build/src/common)
   libshared.a libdatabase.a libcommon.a libfmt.a libg3dlib.a libsfmt.a libargon2.a -lmysqlclient -lboost_* -lssl -lcrypto -lz -lbz2
   사용: db2rows <koKR 폴더> SpellEffect SpellID 2828
+- 빌드 015733c 설치·동작 확인 (현상금/도감/NPC 메뉴, 강화석 오른쪽 클릭 → 강화 성공).
+- 강화석 주문 효과 54 → 3 (DUMMY): 클라이언트가 클래스 제한 없는 마법부여 효과를 "잘못된 대상"으로 막음 (hotfix 2026_12_12_03)
+- "+N 강화" 이름 아래 글자(ItemBonus type 4)는 클래식이 안 그림 → type 5 (SUFFIX, 우선순위 -1) "+N" (hotfix 2026_12_12_04)
+- 아이템 레벨 100 초과 시 서버 크래시 (ItemDamageOneHand AssertEntry, 클래식 표 1~100): hotfix 2026_12_12_05 로 강화 목록의
+  아이템 레벨 줄 끔 + 61301~61345 (아이템 레벨 +k) 목록 새로 만듦. 코드: SetLevel 이 상한(Refine.ItemLevelCap 100) 안에서 61300+k 추가,
+  접속 시 강화 장비 다시 맞춤, ItemTemplate::GetArmor/GetTableDPS 에서 표 끝으로 자름 (코어 안전장치). 이 코드는 다음 빌드 필요
+
