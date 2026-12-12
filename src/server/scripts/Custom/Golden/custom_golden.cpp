@@ -26,13 +26,20 @@
 #include "Chat.h"
 #include "Config.h"
 #include "Creature.h"
+#include "DatabaseEnv.h"
+#include "Item.h"
+#include "Log.h"
+#include "ItemTemplate.h"
+#include "ObjectMgr.h"
 #include "Group.h"
 #include "Map.h"
 #include "Player.h"
 #include "Random.h"
 #include "SharedDefines.h"
 #include "WorldSession.h"
+#include <cstdio>
 #include <limits>
+#include <vector>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -143,6 +150,104 @@ public:
     }
 };
 
+
+namespace GoldenDrops
+{
+    // Golden monsters drop world-drop gear: bind-on-equip weapons and armor that some creature or reference loot table can drop,
+    // near the monster's level. Gathered once at startup.
+    struct Candidate { uint32 Entry; uint32 Level; uint32 Quality; };
+    std::vector<Candidate> Pool;
+
+    void Load()
+    {
+        Pool.clear();
+        std::unordered_map<uint32, bool> droppable;
+        for (char const* table : { "creature_loot_template", "reference_loot_template" })
+            if (QueryResult result = WorldDatabase.PQuery("SELECT DISTINCT Item FROM {} WHERE ItemType = 0", table))
+                do droppable[result->Fetch()[0].GetUInt32()] = true; while (result->NextRow());
+
+        for (auto const& [entry, proto] : sObjectMgr->GetItemTemplateStore())
+        {
+            if (!droppable.contains(entry))
+                continue;
+            if (proto.GetClass() != ITEM_CLASS_WEAPON && proto.GetClass() != ITEM_CLASS_ARMOR)
+                continue;
+            if (proto.GetQuality() < ITEM_QUALITY_UNCOMMON || proto.GetQuality() > ITEM_QUALITY_EPIC || proto.GetBonding() != BIND_ON_EQUIP)
+                continue;
+            InventoryType inv = proto.GetInventoryType();
+            if (inv == INVTYPE_NON_EQUIP || inv == INVTYPE_BODY || inv == INVTYPE_TABARD || inv == INVTYPE_AMMO || inv == INVTYPE_BAG)
+                continue;
+            int32 req = proto.GetBaseRequiredLevel();
+            uint32 level = req > 0 ? uint32(req) : uint32(std::max<int32>(1, int32(proto.GetBaseItemLevel()) - 5));
+            Pool.push_back({ entry, level, proto.GetQuality() });
+        }
+        TC_LOG_INFO("server.loading", ">> Golden monsters: {} world-drop items", Pool.size());
+    }
+
+    // A random world-drop item for a monster of 'level' (0 = none near that level).
+    uint32 Pick(uint32 level)
+    {
+        std::vector<uint32> weights;
+        {
+            std::string text = sConfigMgr->GetStringDefault("Golden.ItemQualityWeights", "70 25 5", true);
+            uint32 n = 0; bool any = false;
+            for (char c : text + " ")
+            {
+                if (c >= '0' && c <= '9') { n = n * 10 + uint32(c - '0'); any = true; }
+                else if (any) { weights.push_back(n); n = 0; any = false; }
+            }
+            weights.resize(3, 0);
+        }
+        uint32 total = weights[0] + weights[1] + weights[2];
+        uint32 quality = ITEM_QUALITY_UNCOMMON;
+        if (total)
+        {
+            uint32 roll = urand(1, total);
+            quality = roll <= weights[0] ? ITEM_QUALITY_UNCOMMON : (roll <= weights[0] + weights[1] ? ITEM_QUALITY_RARE : ITEM_QUALITY_EPIC);
+        }
+        uint32 lo = level > 6 ? level - 6 : 1, hi = level + 1;
+        std::vector<uint32> exact, near;
+        for (Candidate const& c : Pool)
+            if (c.Level >= lo && c.Level <= hi)
+            {
+                near.push_back(c.Entry);
+                if (c.Quality == quality)
+                    exact.push_back(c.Entry);
+            }
+        if (!exact.empty())
+            return exact[urand(0, uint32(exact.size()) - 1)];
+        if (!near.empty())
+            return near[urand(0, uint32(near.size()) - 1)];
+        return 0;
+    }
+
+    // Puts the item in the player's bags as loot (random options and the item book follow); its name, coloured, or "".
+    std::string Give(Player* player, uint32 entry)
+    {
+        ItemPosCountVec dest;
+        if (player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, entry, 1) != EQUIP_ERR_OK)
+        {
+            ChatHandler(player->GetSession()).SendSysMessage("|cffff2020가방이 가득 차서 황금 몬스터의 장비를 받지 못했습니다.|r");
+            return "";
+        }
+        Item* item = player->StoreNewItem(dest, entry, true, GenerateItemRandomBonusListId(entry));
+        if (!item)
+            return "";
+        player->SendNewItem(item, 1, true, false);
+        sScriptMgr->OnPlayerLootItem(player, item);
+        char color[16];
+        snprintf(color, sizeof(color), "|c%08x", ItemQualityColors[std::min<uint32>(item->GetTemplate()->GetQuality(), MAX_ITEM_QUALITY - 1)]);
+        return std::string(color) + "[" + item->GetTemplate()->GetName(player->GetSession()->GetSessionDbLocaleIndex()) + "]|r";
+    }
+}
+
+class world_golden_drops : public WorldScript
+{
+public:
+    world_golden_drops() : WorldScript("world_golden_drops") { }
+    void OnStartup() override { GoldenDrops::Load(); }
+};
+
 class player_golden_kill : public PlayerScript
 {
 public:
@@ -195,8 +300,19 @@ public:
         uint32 level = killed->GetLevel();
         uint32 stone = level >= 50 ? ITEM_STONE_HIGH : (level >= 30 ? ITEM_STONE_MID : ITEM_STONE_LOW);
         uint32 count = Cfg(key("Stones").c_str(), info.Type == Kind::Golden ? 2 : 1);
+        // golden: the stones are a chance, like the rest of its loot
+        if (info.Type == Kind::Golden && urand(1, 100) > Cfg("Golden.StoneChancePct", 50))
+            count = 0;
         if (count)
             player->AddItem(stone, count);
+
+        std::vector<std::string> drops;
+        if (info.Type == Kind::Golden)
+            for (uint32 i = 0, rolls = std::min<uint32>(Cfg("Golden.ItemRolls", 3), 10); i < rolls; ++i)
+                if (urand(1, 100) <= Cfg("Golden.ItemChancePct", 50))
+                    if (uint32 entry = GoldenDrops::Pick(level))
+                        if (std::string name = GoldenDrops::Give(player, entry); !name.empty())
+                            drops.push_back(name);
 
         std::string const title = info.Type == Kind::Golden ? "황금 몬스터" : "엘리트 몬스터";
         player->GetSession()->SendNotification("%s 처치!", title.c_str());
@@ -205,6 +321,8 @@ public:
             line += ", 보너스 " + Money(gold);
         if (count)
             line += std::string(", ") + (stone == ITEM_STONE_HIGH ? "신비한" : (stone == ITEM_STONE_MID ? "상급" : "하급")) + " 강화석 " + std::to_string(count) + "개";
+        for (std::string const& drop : drops)
+            line += ", " + drop;
         ChatHandler(player->GetSession()).SendSysMessage(line);
         player->PlayDirectSound(Cfg(key("Sound").c_str(), 8960), player);
     }
@@ -234,5 +352,6 @@ void AddSC_custom_golden()
 {
     new creature_golden_spawn();
     new player_golden_kill();
+    new world_golden_drops();
     new unit_elite_damage();
 }

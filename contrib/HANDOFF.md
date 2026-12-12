@@ -127,3 +127,4 @@
 - 강화 NPC 메뉴 글자는 zz-refine.conf의 Refine.Text.* 에서 읽음(빌드 없이 .reload config). "랜덤 옵션 다시 뽑기" → "발동 효과 변경". 빌드 필요.
 - 월드 봇 GlobalFill: 레벨을 고르게 퍼뜨리도록 WorldBotSpawner FinishSpawn에서 슬롯 레벨 ±5 안의 풀 봇을 우선(없으면 새로 만들고, 풀이 꽉 차면 가장 가까운 레벨). 빌드 필요.
 - 사용자 PC zz-9-local.conf: GlobalFill = 1, Bots.ActiveCap = 2000, World.MinLevel 10 / MaxLevel 60.
+- 황금 몬스터: 강화석은 Golden.StoneChancePct 확률, 월드 드랍 장비(전리품 테이블에 있는 착용 시 귀속 무기·방어구, 몹 레벨 -6~+1) Golden.ItemRolls x Golden.ItemChancePct, 등급 비중 Golden.ItemQualityWeights. 받은 장비는 OnPlayerLootItem으로 랜덤 옵션·도감 처리. 빌드 필요.
