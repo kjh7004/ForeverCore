@@ -46,6 +46,7 @@
 #include "custom_refine.h"
 #include "../Affix/custom_affix.h"
 #include "../Bounty/custom_bounty.h"
+#include "../Codex/custom_codex.h"
 #include <algorithm>
 #include <array>
 #include <string>
@@ -69,6 +70,7 @@ namespace Refine
     constexpr uint32 GOSSIP_ACTION_RULES   = 1000;
     constexpr uint32 GOSSIP_ACTION_BACK    = 1001;
     constexpr uint32 GOSSIP_ACTION_BOUNTY  = 1002;   // today's bounties (custom_bounty.cpp)
+    constexpr uint32 GOSSIP_ACTION_CODEX   = 1003;   // collection books (custom_codex.cpp)
     // Item positions travel in the gossip action as (bag << 8) | slot, so equipped gear, the backpack and bags all fit.
     constexpr uint32 GOSSIP_ACTION_SELECT  = 0x10000;  // + position
     constexpr uint32 GOSSIP_ACTION_REFINE  = 0x20000;  // + position
@@ -372,8 +374,8 @@ struct npc_refine_master : public ScriptedAI
     {
         ClearGossipMenuFor(player);
         std::vector<std::pair<uint32, Item*>> const items = GetRefinableItems(player);
-        // The gossip window holds at most GOSSIP_MAX_MENU_ITEMS lines; keep room for "too many", rules and bounty.
-        std::size_t const maxShown = GOSSIP_MAX_MENU_ITEMS - 3;
+        // The gossip window holds at most GOSSIP_MAX_MENU_ITEMS lines; keep room for "too many", rules, bounty and books.
+        std::size_t const maxShown = GOSSIP_MAX_MENU_ITEMS - 4;
         std::size_t shown = 0;
         for (auto const& [pos, item] : items)
         {
@@ -397,6 +399,18 @@ struct npc_refine_master : public ScriptedAI
         AddGossipItemFor(player, GossipOptionNpc::None, "강화 규칙 보기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_RULES);
         if (Bounty::IsEnabled())
             AddGossipItemFor(player, GossipOptionNpc::None, "|cffffd100현상금 보기|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BOUNTY);
+        if (Codex::IsEnabled())
+            AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ccff도감 보기|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_CODEX);
+        SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
+    }
+
+    void ShowCodex(Player* player)
+    {
+        ClearGossipMenuFor(player);
+        AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ccff[도감]|r 채울수록 모든 능력치가 오릅니다", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_CODEX);
+        for (std::string const& line : Codex::GetLines(player))
+            AddGossipItemFor(player, GossipOptionNpc::None, line, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_CODEX);
+        AddGossipItemFor(player, GossipOptionNpc::None, "돌아가기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
         SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
     }
 
@@ -604,6 +618,8 @@ struct npc_refine_master : public ScriptedAI
             ShowMain(player, s);
         else if (action == GOSSIP_ACTION_BOUNTY)
             ShowBounty(player);
+        else if (action == GOSSIP_ACTION_CODEX)
+            ShowCodex(player);
         else if (action >= GOSSIP_ACTION_REROLL && action < GOSSIP_ACTION_REROLL + GOSSIP_ACTION_POS_END)
             DoReroll(player, s, action - GOSSIP_ACTION_REROLL);
         else if (action >= GOSSIP_ACTION_REFINE && action < GOSSIP_ACTION_REFINE + GOSSIP_ACTION_POS_END)

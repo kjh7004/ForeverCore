@@ -95,3 +95,7 @@
   zz-affix.conf, zz-bounty.conf, zz-treasure.conf 를 server/worldserver.conf.d 에 (zz-elite.conf 는 이미 넣음)
 - 빌드가 MySQL 8.4.x 가 아닌 헤더로 바뀌면 TCE00011 로 안 켜짐 → 서버팩 libmysql.dll 버전 맞출 것
 - 현상금 주기를 설정으로 (Bounty.PeriodHours, 기본 1 = 매시간 정각, 24 = 매일 ResetHour 시). 황금 몬스터 골드 5000코퍼 x 레벨 (사용자 서버 설정도)
+- 도감 완성 (컴파일 검사 통과): Custom/Codex/custom_codex.cpp, 캐릭터 DB 테이블 custom_codex
+  (sql/custom/characters/2026_12_12_01_characters_custom_codex.sql), 설정 contrib/codex/zz-codex.conf.
+  몬스터 3번 처치 = 등록, 초록 이상 무기·방어구 획득 = 등록 (접속 시 가진 장비도), 10종마다 모든 능력치 +1 (TOTAL_VALUE 평면 보정, 접속마다 다시 적용).
+  강화 NPC "도감 보기". 빌드 후 설치 목록에 위 SQL 과 zz-codex.conf 추가

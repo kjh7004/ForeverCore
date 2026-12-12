@@ -25,6 +25,7 @@ void AddSC_custom_restbuff();
 void AddSC_custom_affix();
 void AddSC_custom_bounty();
 void AddSC_custom_treasure();
+void AddSC_custom_codex();
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -39,4 +40,5 @@ void AddCustomScripts()
     AddSC_custom_affix();
     AddSC_custom_bounty();
     AddSC_custom_treasure();
+    AddSC_custom_codex();
 }
