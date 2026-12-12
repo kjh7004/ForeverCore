@@ -36,7 +36,9 @@
 
 ## 빌드 이력
 - 832dcad: 강화 (컴파일 성공, DLL 복사 단계 실패로 Artifact 없음)
-- c60c2d3: 강화 + 타격감, DLL 복사 단계 continue-on-error
+- c60c2d3: 강화 + 타격감 (OpenSSL 4 로 링크돼서 서버팩에서 안 켜짐)
+- 91a536c: OpenSSL 3.x 고정
+- 74305a3: 연속 처치 콤보 추가 (contrib/combo/zz-combo.conf, 서버 폴더에 이미 넣음). 이 빌드의 worldserver.exe 를 쓸 것
 
 ## 데이터 분석 결과 (2026-12-12)
 - `contrib/affix/db2dump.cpp`: koKR DB2 를 서버 코드(DB2Store)로 읽어 TSV 로 뽑는 도구 (libshared/libdatabase/libcommon 링크)
