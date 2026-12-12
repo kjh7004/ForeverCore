@@ -41,6 +41,9 @@
 #include "Random.h"
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "SharedDefines.h"
 #include "WorldSession.h"
 #include "custom_refine.h"
@@ -71,6 +74,12 @@ namespace Refine
     constexpr uint32 GOSSIP_ACTION_BACK    = 1001;
     constexpr uint32 GOSSIP_ACTION_BOUNTY  = 1002;   // today's bounties (custom_bounty.cpp)
     constexpr uint32 GOSSIP_ACTION_CODEX   = 1003;   // collection books (custom_codex.cpp)
+    constexpr uint32 GOSSIP_ACTION_COMBINE = 1004;   // stone combining page
+    constexpr uint32 GOSSIP_ACTION_COMBINE_LOW = 1005;   // low stones -> one mid stone
+    constexpr uint32 GOSSIP_ACTION_COMBINE_MID = 1006;   // mid stones -> one high stone
+
+    // The stones' "use" spell (hotfix 2026_12_12_02): like a sharpening stone, but any item may be the target.
+    constexpr uint32 SPELL_REFINE_STONE_USE = 9100100;
     // Item positions travel in the gossip action as (bag << 8) | slot, so equipped gear, the backpack and bags all fit.
     constexpr uint32 GOSSIP_ACTION_SELECT  = 0x10000;  // + position
     constexpr uint32 GOSSIP_ACTION_REFINE  = 0x20000;  // + position
@@ -115,6 +124,8 @@ namespace Refine
         uint32 SoundGreatSuccess = 8960;
         uint32 SoundGreatFrom = 10;
         uint32 SoundFail = 847;
+        bool CombineEnabled = true;
+        uint32 CombineCount = 3;           // stones of one grade for one of the next grade
     };
 
     std::vector<uint32> ParseNumbers(std::string const& text)
@@ -174,6 +185,8 @@ namespace Refine
         s.SoundGreatSuccess = u("Refine.Sound.GreatSuccess", s.SoundGreatSuccess);
         s.SoundGreatFrom = u("Refine.Sound.GreatFrom", s.SoundGreatFrom);
         s.SoundFail = u("Refine.Sound.Fail", s.SoundFail);
+        s.CombineEnabled = sConfigMgr->GetBoolDefault("Refine.Combine.Enable", s.CombineEnabled, true);
+        s.CombineCount = std::max<uint32>(2, u("Refine.Combine.Count", s.CombineCount));
         return s;
     }
 
@@ -362,6 +375,110 @@ namespace Refine
         Settings const s = LoadSettings();
         SetLevel(s, player, item, std::min(level, s.MaxLevel));
     }
+
+    enum class RefineOutcome { NotPossible, Success, Fail };
+
+    // One refine try on 'item' with the stone its next level needs and the gold. 'requiredStone' set: the player used
+    // that stone on the item (right click), so it must be the one this level needs.
+    RefineOutcome TryRefine(Player* player, Item* item, Settings const& s, uint32 requiredStone = 0)
+    {
+        ChatHandler handler(player->GetSession());
+        if (!s.Enabled)
+        {
+            handler.SendSysMessage("|cffff2020지금은 강화를 쉬고 있습니다.|r");
+            return RefineOutcome::NotPossible;
+        }
+        if (!item || !IsRefinable(item))
+        {
+            handler.SendSysMessage("|cffff2020희귀(파란색) 이상 무기·방어구·장신구만 강화할 수 있습니다.|r");
+            return RefineOutcome::NotPossible;
+        }
+
+        uint32 level = GetLevel(item);
+        if (level >= s.MaxLevel)
+        {
+            handler.SendSysMessage("|cffff2020이미 최대 단계입니다.|r");
+            return RefineOutcome::NotPossible;
+        }
+
+        uint32 target = level + 1;
+        uint32 stone = GetStoneFor(s, target);
+        uint64 cost = GetCostFor(s, target);
+
+        if (requiredStone && requiredStone != stone)
+        {
+            handler.PSendSysMessage("|cffff2020+%u 강화에는 %s이(가) 필요합니다.|r", target, GetStoneName(stone));
+            return RefineOutcome::NotPossible;
+        }
+        if (!player->HasItemCount(stone, 1))
+        {
+            handler.PSendSysMessage("|cffff2020%s이(가) 부족합니다.|r", GetStoneName(stone));
+            return RefineOutcome::NotPossible;
+        }
+        if (!player->HasEnoughMoney(cost))
+        {
+            handler.PSendSysMessage("|cffff2020골드가 부족합니다. (%s 필요)|r", MoneyText(cost).c_str());
+            return RefineOutcome::NotPossible;
+        }
+
+        player->DestroyItemCount(stone, 1, true);
+        player->ModifyMoney(-int64(cost));
+
+        std::string name = GetItemName(player, item);
+        if (urand(1, 100) <= s.Chance[target])
+        {
+            SetLevel(s, player, item, target);
+            handler.PSendSysMessage("%s강화 성공! %s +%u|r", GetLevelColor(s, target), name.c_str(), target);
+            if (target >= s.SoundGreatFrom)
+                player->GetSession()->SendNotification("강화 성공! +%u", target);
+            player->PlayDirectSound(target >= s.SoundGreatFrom ? s.SoundGreatSuccess : s.SoundSuccess, player);
+            return RefineOutcome::Success;
+        }
+
+        uint32 newLevel = level;
+        if (level > s.FailSafeLevel)
+        {
+            if (s.FailMode == FAIL_DOWN)
+                newLevel = level - 1;
+            else if (s.FailMode == FAIL_RESET)
+                newLevel = 0;
+        }
+        if (newLevel != level)
+            SetLevel(s, player, item, newLevel);
+        handler.PSendSysMessage("|cffff2020강화 실패... %s +%u|r", name.c_str(), newLevel);
+        player->PlayDirectSound(s.SoundFail, player);
+        return RefineOutcome::Fail;
+    }
+
+    // CombineCount stones of 'stone' become one stone of the next grade.
+    bool TryCombine(Player* player, Settings const& s, uint32 stone)
+    {
+        ChatHandler handler(player->GetSession());
+        uint32 const next = stone == ITEM_STONE_LOW ? ITEM_STONE_MID : (stone == ITEM_STONE_MID ? ITEM_STONE_HIGH : 0);
+        if (!s.CombineEnabled || !next)
+        {
+            handler.SendSysMessage(next ? "|cffff2020지금은 합성을 쉬고 있습니다.|r" : "|cffff2020신비한 강화석은 더 합성할 수 없습니다.|r");
+            return false;
+        }
+        if (!player->HasItemCount(stone, s.CombineCount))
+        {
+            handler.PSendSysMessage("|cffff2020합성하려면 %s %u개가 필요합니다. (지금 %u개)|r", GetStoneName(stone), s.CombineCount, player->GetItemCount(stone));
+            return false;
+        }
+        ItemPosCountVec dest;
+        if (player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, next, 1) != EQUIP_ERR_OK && player->GetItemCount(stone) > s.CombineCount)
+        {
+            handler.SendSysMessage("|cffff2020가방에 빈 칸이 없습니다.|r");
+            return false;
+        }
+        player->DestroyItemCount(stone, s.CombineCount, true);
+        player->AddItem(next, 1);
+        handler.PSendSysMessage("|cff00ff00합성 성공!|r %s %u개 -> %s 1개", GetStoneName(stone), s.CombineCount, GetStoneName(next));
+        player->PlayDirectSound(s.SoundSuccess, player);
+        return true;
+    }
+
+    bool IsStone(uint32 entry) { return entry == ITEM_STONE_LOW || entry == ITEM_STONE_MID || entry == ITEM_STONE_HIGH; }
 }
 
 using namespace Refine;
@@ -374,8 +491,8 @@ struct npc_refine_master : public ScriptedAI
     {
         ClearGossipMenuFor(player);
         std::vector<std::pair<uint32, Item*>> const items = GetRefinableItems(player);
-        // The gossip window holds at most GOSSIP_MAX_MENU_ITEMS lines; keep room for "too many", rules, bounty and books.
-        std::size_t const maxShown = GOSSIP_MAX_MENU_ITEMS - 4;
+        // The gossip window holds at most GOSSIP_MAX_MENU_ITEMS lines; keep room for "too many", rules, bounty, books, combine.
+        std::size_t const maxShown = GOSSIP_MAX_MENU_ITEMS - 5;
         std::size_t shown = 0;
         for (auto const& [pos, item] : items)
         {
@@ -401,6 +518,8 @@ struct npc_refine_master : public ScriptedAI
             AddGossipItemFor(player, GossipOptionNpc::None, "|cffffd100현상금 보기|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BOUNTY);
         if (Codex::IsEnabled())
             AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ccff도감 보기|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_CODEX);
+        if (s.CombineEnabled)
+            AddGossipItemFor(player, GossipOptionNpc::None, "강화석 합성", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_COMBINE);
         SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
     }
 
@@ -510,58 +629,28 @@ struct npc_refine_master : public ScriptedAI
     void DoRefine(Player* player, Settings const& s, uint32 pos)
     {
         CloseGossipMenuFor(player);
-        ChatHandler handler(player->GetSession());
-
         Item* item = GetRefinableAt(player, pos);
         if (!item)
             return;
-
-        uint32 level = GetLevel(item);
-        if (level >= s.MaxLevel)
-            return;
-
-        uint32 target = level + 1;
-        uint32 stone = GetStoneFor(s, target);
-        uint64 cost = GetCostFor(s, target);
-
-        if (!player->HasItemCount(stone, 1))
-        {
-            handler.PSendSysMessage("|cffff2020%s이(가) 부족합니다.|r", GetStoneName(stone));
-            return;
-        }
-        if (!player->HasEnoughMoney(cost))
-        {
-            handler.SendSysMessage("|cffff2020골드가 부족합니다.|r");
-            return;
-        }
-
-        player->DestroyItemCount(stone, 1, true);
-        player->ModifyMoney(-int64(cost));
-
-        std::string name = GetItemName(player, item);
-        if (urand(1, 100) <= s.Chance[target])
-        {
-            SetLevel(s, player, item, target);
-            handler.PSendSysMessage("%s강화 성공! %s +%u|r", GetLevelColor(s, target), name.c_str(), target);
-            player->PlayDirectSound(target >= s.SoundGreatFrom ? s.SoundGreatSuccess : s.SoundSuccess, player);
+        RefineOutcome outcome = TryRefine(player, item, s);
+        if (outcome == RefineOutcome::Success)
             me->HandleEmoteCommand(EMOTE_ONESHOT_CHEER);
-        }
-        else
-        {
-            uint32 newLevel = level;
-            if (level > s.FailSafeLevel)
-            {
-                if (s.FailMode == FAIL_DOWN)
-                    newLevel = level - 1;
-                else if (s.FailMode == FAIL_RESET)
-                    newLevel = 0;
-            }
-            if (newLevel != level)
-                SetLevel(s, player, item, newLevel);
-            handler.PSendSysMessage("|cffff2020강화 실패... %s +%u|r", name.c_str(), newLevel);
-            player->PlayDirectSound(s.SoundFail, player);
+        else if (outcome == RefineOutcome::Fail)
             me->HandleEmoteCommand(EMOTE_ONESHOT_CRY);
-        }
+    }
+
+    void ShowCombine(Player* player, Settings const& s)
+    {
+        ClearGossipMenuFor(player);
+        AddGossipItemFor(player, GossipOptionNpc::None, "|cffffd100[강화석 합성]|r 같은 강화석 " + std::to_string(s.CombineCount) + "개 -> 한 단계 위 1개",
+            GOSSIP_SENDER_MAIN, GOSSIP_ACTION_COMBINE);
+        AddGossipItemFor(player, GossipOptionNpc::None, "하급 강화석 " + std::to_string(s.CombineCount) + "개 -> 상급 강화석 1개 (가진 하급 "
+            + std::to_string(player->GetItemCount(ITEM_STONE_LOW)) + "개)", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_COMBINE_LOW);
+        AddGossipItemFor(player, GossipOptionNpc::None, "상급 강화석 " + std::to_string(s.CombineCount) + "개 -> 신비한 강화석 1개 (가진 상급 "
+            + std::to_string(player->GetItemCount(ITEM_STONE_MID)) + "개)", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_COMBINE_MID);
+        AddGossipItemFor(player, GossipOptionNpc::None, "강화석을 오른쪽 클릭하고 같은 강화석을 클릭해도 합성됩니다", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_COMBINE);
+        AddGossipItemFor(player, GossipOptionNpc::None, "돌아가기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
+        SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
     }
 
     void DoReroll(Player* player, Settings const& s, uint32 pos)
@@ -620,6 +709,13 @@ struct npc_refine_master : public ScriptedAI
             ShowBounty(player);
         else if (action == GOSSIP_ACTION_CODEX)
             ShowCodex(player);
+        else if (action == GOSSIP_ACTION_COMBINE)
+            ShowCombine(player, s);
+        else if (action == GOSSIP_ACTION_COMBINE_LOW || action == GOSSIP_ACTION_COMBINE_MID)
+        {
+            TryCombine(player, s, action == GOSSIP_ACTION_COMBINE_LOW ? ITEM_STONE_LOW : ITEM_STONE_MID);
+            ShowCombine(player, s);
+        }
         else if (action >= GOSSIP_ACTION_REROLL && action < GOSSIP_ACTION_REROLL + GOSSIP_ACTION_POS_END)
             DoReroll(player, s, action - GOSSIP_ACTION_REROLL);
         else if (action >= GOSSIP_ACTION_REFINE && action < GOSSIP_ACTION_REFINE + GOSSIP_ACTION_POS_END)
@@ -703,8 +799,42 @@ public:
     }
 };
 
+// The stones themselves: right click a stone, then click a piece of gear to refine it, or a stone of the same grade to
+// combine. The client sends the use with the clicked item as the target (spell 9100100 has no item class limit); the
+// script does the work and the spell itself is never cast.
+class item_refine_stone : public ItemScript
+{
+public:
+    item_refine_stone() : ItemScript("item_refine_stone") { }
+
+    bool OnUse(Player* player, Item* item, SpellCastTargets const& targets, ObjectGuid castId) override
+    {
+        Settings const s = LoadSettings();
+        uint32 const stone = item->GetEntry();
+        Item* target = targets.GetItemTarget();
+
+        if (!target)
+            ChatHandler(player->GetSession()).SendSysMessage("|cffffd100[강화석]|r 강화할 장비나, 합성할 같은 강화석을 클릭하세요.");
+        else if (IsStone(target->GetEntry()))
+        {
+            if (target->GetEntry() == stone)
+                TryCombine(player, s, stone);
+            else
+                ChatHandler(player->GetSession()).SendSysMessage("|cffff2020같은 강화석끼리만 합성할 수 있습니다.|r");
+        }
+        else
+            TryRefine(player, target, s, stone);
+
+        // the client greyed the stone while waiting for the cast: tell it the cast is over, without an error text
+        if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(SPELL_REFINE_STONE_USE, DIFFICULTY_NONE))
+            Spell::SendCastResult(player, spellInfo, {}, castId, SPELL_FAILED_DONT_REPORT);
+        return true;   // handled: no spell cast
+    }
+};
+
 void AddSC_custom_refine()
 {
+    new item_refine_stone();
     RegisterCreatureAI(npc_refine_master);
     new player_refine_stone_drops();
 }

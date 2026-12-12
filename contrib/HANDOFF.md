@@ -99,3 +99,12 @@
   (sql/custom/characters/2026_12_12_01_characters_custom_codex.sql), 설정 contrib/codex/zz-codex.conf.
   몬스터 3번 처치 = 등록, 초록 이상 무기·방어구 획득 = 등록 (접속 시 가진 장비도), 10종마다 모든 능력치 +1 (TOTAL_VALUE 평면 보정, 접속마다 다시 적용).
   강화 NPC "도감 보기". 빌드 후 설치 목록에 위 SQL 과 zz-codex.conf 추가
+- 강화석 오른쪽 클릭 (시험 필요): 새 주문 9100100 = 숫돌 2828 복사 + SpellEquippedItems 없음(모든 아이템 대상) + 즉시 시전.
+  hotfix 2026_12_12_02_hotfixes_custom_refine_stone_use.sql (ItemEffect 9100101~3, 강화석 설명), world 2026_12_12_03 (item_script_names → item_refine_stone).
+  장비 클릭 = 그 단계 강화석 1개로 강화, 같은 강화석 클릭 = 3개 → 위 등급 1개 합성. NPC 에도 "강화석 합성" 메뉴 (예비).
+  강화 규칙: +1~7 하급, +8~12 상급, +13~15 신비한, 각 1개 (사용자 결정). 설정 Refine.Combine.Enable / Count (사용자 PC zz-refine.conf 에 줄 추가 필요)
+  안 되면 볼 것: 클라이언트가 강화석을 대상으로 못 고르는지(합성), 아예 사용이 안 되는지(주문 행 누락) → Server.log 의 hotfix 오류
+- 클라이언트 DB2 읽기 도구 contrib/affix/db2rows.cpp: ninja shared database 후
+  g++ -std=c++20 (src/common, shared, database, game/DataStores, game/Miscellaneous 의 -I 전부, dep/fmt/include, /usr/include/mysql, build/, build/src/common)
+  libshared.a libdatabase.a libcommon.a libfmt.a libg3dlib.a libsfmt.a libargon2.a -lmysqlclient -lboost_* -lssl -lcrypto -lz -lbz2
+  사용: db2rows <koKR 폴더> SpellEffect SpellID 2828
