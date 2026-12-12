@@ -16,6 +16,7 @@
  */
 
 #include "LootMgr.h"
+#include "Config.h"
 #include "Containers.h"
 #include "DB2Stores.h"
 #include "DatabaseEnv.h"
@@ -314,7 +315,12 @@ bool LootStoreItem::Roll(bool rate) const
 
             float scarceModifier = ClassicScarceMaterialChanceMod != 1.0f && IsClassicScarceMaterial(itemid) ? ClassicScarceMaterialChanceMod : 1.0f;
 
-            return roll_chance(chance * qualityModifier * scarceModifier);
+            // quest items of a quest the looter has (QuestRequired) drop more often with Rate.Drop.Item.Quest (custom, 1 = as the table says)
+            float questModifier = 1.0f;
+            if (needs_quest && rate)
+                questModifier = std::max(0.0f, sConfigMgr->GetFloatDefault("Rate.Drop.Item.Quest", 1.0f, true));
+
+            return roll_chance(chance * qualityModifier * scarceModifier * questModifier);
         }
         case Type::Reference:
             return roll_chance(chance * (rate ? sWorld->getRate(RATE_DROP_ITEM_REFERENCED) : 1.0f));

@@ -133,3 +133,4 @@
 - 습격대 개편: 서버 전체에서 IntervalMin마다(최대 MaxActive) 생김. 첫 먹잇감은 PlayerTargetPct로 진짜 플레이어, 아니면 세상 곳곳의 자유 월드 봇. 먹잇감이 죽거나 멀어지면 HuntRadius 안의 다음 적(플레이어든 봇이든)을 찾아 계속 사냥. 공격 확률 AttackPct(플레이어) / BotAttackPct(봇). 알림은 근처 진짜 플레이어에게만. 새 규칙 idle:world_pvp_defend(자유 월드 봇이 60y 안에서 공격당하는 같은 진영을 도움, 705), idle:world_pvp_callout(HP 50% 아래면 외침, 707).
 - 직업별 추가 착용(contrib/proficiency/zz-proficiency.conf, scripts/Custom/Proficiency): 접속 때 무기 기술(레벨 최대치)과 숙련을 줌. Player::CanUseItem 갑옷 종류 검사는 갑옷 숙련이 있으면 통과(코어 수정). 도적: 판금·방패 빼고 전부.
 - 크래시 수정: Player::RemovePet의 ASSERT(현재 우리 펫 번호 불일치, 봇 사냥꾼이 죽고 부활하며 펫 부르기 할 때)를 오류 로그 + 우리 정보 건너뛰기로 바꿈. 빌드 필요.
+- 타이탄의 손아귀: zz-proficiency.conf에 titangrip (SetCanTitanGrip, 양손 도끼/둔기/도검, 패널티 없음). 퀘스트 아이템 드랍 배율 Rate.Drop.Item.Quest(LootStoreItem::Roll, needs_quest, 사용자 PC zz-9-local.conf에 2). 빌드 필요.

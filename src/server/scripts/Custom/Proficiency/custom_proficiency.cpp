@@ -97,6 +97,14 @@ public:
         std::istringstream words(list);
         std::string word;
         while (words >> word)
+        {
+            // titangrip: a two-handed axe, mace or sword in each hand (the class must be able to dual wield)
+            if (word == "titangrip")
+            {
+                player->SetCanTitanGrip(true, 0, ITEM_CLASS_WEAPON,
+                    (1 << ITEM_SUBCLASS_WEAPON_AXE2) | (1 << ITEM_SUBCLASS_WEAPON_MACE2) | (1 << ITEM_SUBCLASS_WEAPON_SWORD2));
+                continue;
+            }
             for (Kind const& kind : Kinds)
             {
                 if (word != kind.Name)
@@ -117,6 +125,7 @@ public:
                     armor = true;
                 }
             }
+        }
         if (weapons)
             player->SendProficiency(ITEM_CLASS_WEAPON, player->GetWeaponProficiency());
         if (armor)
