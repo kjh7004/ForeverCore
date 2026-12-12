@@ -74,7 +74,7 @@ end
 
 -- ---------------------------------------------------------------- window
 local UI = {}
-local ROWS, ROW_H = 11, 40
+local ROWS, ROW_H = 10, 40
 
 local function SetFontSize(fs, size, flags)
     fs:SetFont(FONT, size, flags or "")
@@ -126,7 +126,7 @@ end
 local function Build()
     local f = CreateFrame("Frame", "ForeverCodexFrame", UIParent, "BackdropTemplate")
     UI.frame = f
-    f:SetSize(900, 640)
+    f:SetSize(940, 760)
     f:SetPoint("CENTER")
     f:SetFrameStrata("HIGH")
     f:SetToplevel(true)
@@ -189,13 +189,13 @@ local function Build()
     local search = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
     UI.search = search
     search:SetSize(260, 30)
-    search:SetPoint("TOPLEFT", 30, -176)
+    search:SetPoint("TOPLEFT", 30, -196)
     search:SetAutoFocus(false)
     search:SetFont(FONT, 16, "")
     search:SetScript("OnTextChanged", function() UI.offset = 0; UI.Refresh() end)
     search:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
     local searchLabel = MakeText(f, 14, 0.7, 0.7, 0.7)
-    searchLabel:SetPoint("BOTTOMLEFT", search, "TOPLEFT", -4, 2)
+    searchLabel:SetPoint("BOTTOMLEFT", search, "TOPLEFT", -4, 4)
     searchLabel:SetText("이름 검색")
 
     UI.filters = {}
@@ -213,15 +213,15 @@ local function Build()
     -- list
     local list = CreateFrame("Frame", nil, f, "BackdropTemplate")
     Backdrop(list, 0.7)
-    list:SetPoint("TOPLEFT", 22, -214)
-    list:SetSize(500, ROWS * ROW_H + 16)
+    list:SetPoint("TOPLEFT", 22, -238)
+    list:SetSize(520, ROWS * ROW_H + 16)
     list:EnableMouseWheel(true)
     list:SetScript("OnMouseWheel", function(_, delta) UI.Scroll(-delta * 3) end)
     UI.list = list
     UI.rows = {}
     for i = 1, ROWS do
         local row = CreateFrame("Button", nil, list)
-        row:SetSize(484, ROW_H - 2)
+        row:SetSize(504, ROW_H - 2)
         row:SetPoint("TOPLEFT", 8, -8 - (i - 1) * ROW_H)
         row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
         row.sel = row:CreateTexture(nil, "BACKGROUND")
@@ -273,7 +273,7 @@ local function Build()
     local detail = CreateFrame("Frame", nil, f, "BackdropTemplate")
     Backdrop(detail, 0.7)
     detail:SetPoint("TOPLEFT", list, "TOPRIGHT", 12, 0)
-    detail:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -22, 50)
+    detail:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -22, 82)
     UI.detail = detail
     UI.model = CreateFrame("PlayerModel", nil, detail)
     UI.model:SetPoint("TOPLEFT", 8, -8)
@@ -305,7 +305,8 @@ local function Build()
     UI.dInfo:SetSpacing(6)
 
     local hint = MakeText(f, 14, 0.65, 0.65, 0.65)
-    hint:SetPoint("BOTTOMLEFT", 24, 18)
+    hint:SetPoint("BOTTOMLEFT", 24, 20)
+    hint:SetPoint("BOTTOMRIGHT", -24, 20)
     hint:SetText("마우스 휠: 목록 넘기기 · 모델 끌기: 돌리기 · Shift+클릭: 아이템 링크 · 단축키: 키 설정 > 애드온 · /도감 크기 1.3")
 
     UI.book, UI.filter, UI.offset = "monster", "all", 0
