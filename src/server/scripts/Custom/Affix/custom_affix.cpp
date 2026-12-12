@@ -26,7 +26,7 @@
 //    slot) and the refine glow (illusion modifier) all stay.
 //  - Looted gear may also come pre-refined (+1 .. +10), through custom_refine.cpp.
 //  - The Refine Master (custom_refine.cpp) rerolls the options for gold.
-//  - Bots never get options. Settings: worldserver.conf.d/zz-affix.conf (keys Affix.*), ".reload config" applies them.
+//  - Bots get options at their own chances (Affix.Bot.*, 0 = never). Settings: worldserver.conf.d/zz-affix.conf (keys Affix.*), ".reload config" applies them.
 
 #include "ScriptMgr.h"
 #include "Chat.h"
@@ -335,14 +335,16 @@ public:
 
     void OnLootItem(Player* player, Item* item) override
     {
-        if (!player || !item || player->GetSession()->IsBot() || !IsEnabled() || !CanHaveAffixes(item))
+        if (!player || !item || !IsEnabled() || !CanHaveAffixes(item))
             return;
+        // bots get options too, at their own (lower) chances, and are told nothing
+        bool const bot = player->GetSession()->IsBot();
         for (EnchantmentSlot slot : AFFIX_SLOTS)
             if (item->GetEnchantmentId(slot))
                 return;   // already has options or a real random property
 
         // dropped already refined
-        if (Refine::GetItemRefineLevel(item) == 0 && urand(1, 100) <= Cfg("Affix.Drop.RefineChancePct", 15))
+        if (Refine::GetItemRefineLevel(item) == 0 && urand(1, 100) <= (bot ? Cfg("Affix.Bot.RefineChancePct", 3) : Cfg("Affix.Drop.RefineChancePct", 15)))
         {
             std::vector<uint32> weights = Numbers("Affix.Drop.RefineWeights", "30 22 16 11 8 5 4 2 1 1");
             weights.resize(std::min<std::size_t>(weights.size(), 10));
@@ -350,16 +352,19 @@ public:
             {
                 uint32 level = uint32(PickWeighted(weights) + 1);
                 Refine::SetItemRefineLevel(player, item, level);
-                ChatHandler(player->GetSession()).PSendSysMessage("|cffffd100[강화된 장비]|r %s 이(가) +%u 강화된 채로 나왔습니다!",
+                if (!bot)
+                    ChatHandler(player->GetSession()).PSendSysMessage("|cffffd100[강화된 장비]|r %s 이(가) +%u 강화된 채로 나왔습니다!",
                     item->GetTemplate()->GetName(player->GetSession()->GetSessionDbLocaleIndex()), level);
             }
         }
 
-        if (urand(1, 100) > Cfg("Affix.ChancePct", 100))
+        if (urand(1, 100) > (bot ? Cfg("Affix.Bot.ChancePct", 10) : Cfg("Affix.ChancePct", 100)))
             return;
 
         std::vector<Rolled> rolled = RollFor(item);
         SetAffixes(player, item, rolled);
+        if (bot)
+            return;
         Tell(player, item, rolled, "랜덤 옵션");
         if (HasLegendary(rolled))
         {

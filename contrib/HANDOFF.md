@@ -118,3 +118,9 @@
   효과 없는 "강화의 빛" 마법부여 9174000+ItemVisual (hotfix 2026_12_12_06, 23개) 을 영구 마법부여 칸에 (비었거나 우리 것일 때만). 다음 빌드 필요
 - 이름 "+7 서리수호검" 보라색 확인됨 (type 5 접미사 + 품질 보너스 동작)
 
+
+## 2026-12-12 저녁: 무기 빛 확정, 봇 랜덤 옵션, 도감 애드온
+- 무기 빛 확정(사용자 PC zz-refine.conf): `Refine.Glow = "4:805, 7:26, 9:1743, 11:1901, 13:803"` (은은한 파랑, 냉기 오일, 시험용 보라, 노랑, 불타는 무기). Chance는 원래 값으로 되돌림.
+- 클라이언트 무기 빛(ItemVisual)은 23종. 마법부여→빛 대응표는 contrib/affix/enchants.tsv의 visual 열.
+- 봇 랜덤 옵션: Affix.Bot.ChancePct(10), Affix.Bot.RefineChancePct(3). 봇에게는 메시지 없음. 빌드 필요.
+- 도감 애드온 contrib/codex/ForeverCodex (/도감, 키 설정 > 애드온). 서버 custom_codex.cpp가 prefix FCODEX로 데이터 전송(접속 6초 뒤, "SYNC" 요청, 처치·등록 때). 빌드 필요.

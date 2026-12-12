@@ -1,0 +1,5 @@
+<Bindings>
+    <Binding name="FOREVERCODEX_TOGGLE" header="FOREVERCODEX" category="ADDONS">
+        ForeverCodex_Toggle()
+    </Binding>
+</Bindings>

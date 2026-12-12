@@ -24,16 +24,20 @@
 //  - Every Codex.*.Step registrations of a book give Codex.*.StatsPerStep to all five base stats, for good: the bonus
 //    is a flat stat modifier, put back at every login.
 //  - Kept per character in the characters database (table custom_codex). Shown by the Refine Master ("도감 보기").
+//  - The ForeverCodex add-on draws both books: the server sends it the books as hidden add-on whispers (prefix FCODEX) at
+//    login, when the add-on asks (FCODEX "SYNC") and at every kill or registration (see Net below).
 //  - Settings: worldserver.conf.d/zz-codex.conf (keys Codex.*), ".reload config" applies them (the stat bonus follows
 //    at the next registration or login).
 
 #include "ScriptMgr.h"
 #include "Bag.h"
 #include "Chat.h"
+#include "ChatPackets.h"
 #include "Config.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
 #include "Group.h"
+#include "ObjectAccessor.h"
 #include "Item.h"
 #include "ItemTemplate.h"
 #include "ObjectMgr.h"
@@ -144,12 +148,121 @@ namespace Codex
         return std::to_string(entry);
     }
 
+
+    // ---- the ForeverCodex add-on -------------------------------------------------------------------------------------------
+    // Lines (fields split by '|', records by ';', a record's fields by ','):
+    //   B|kills|monStep|monPer|itemStep|itemPer|bonus|monCount|itemCount   start of a full copy (the add-on clears its books)
+    //   M|entry,progress,registered,displayId,classification,name;...      monster records
+    //   I|entry;entry;...                                                  registered items
+    //   E                                                                  end of the full copy
+    //   m|entry,progress,registered,displayId,classification,name          one monster changed
+    //   i|entry                                                            one item registered
+    //   S|bonus|monCount|itemCount                                         totals changed
+    namespace Net
+    {
+        constexpr char const* PREFIX = "FCODEX";
+        constexpr std::size_t MAX_TEXT = 240;
+
+        void Send(Player* player, std::string const& body)
+        {
+            WorldSession* session = player->GetSession();
+            if (!session || session->IsBot())
+                return;
+            // sender == receiver: the client hands a self-addressed add-on whisper straight to CHAT_MSG_ADDON (as HitFeel does)
+            WorldPackets::Chat::Chat packet;
+            packet.Initialize(CHAT_MSG_WHISPER, LANG_ADDON, player, player, body, 0, "", DEFAULT_LOCALE, PREFIX);
+            session->SendPacket(packet.Write());
+        }
+
+        std::string Clean(std::string text)
+        {
+            for (char& c : text)
+                if (c == '|' || c == ';' || c == ',')
+                    c = ' ';
+            return text;
+        }
+
+        std::string MonsterRecord(Player* player, uint32 entry, Entry const& e)
+        {
+            uint32 display = 0, classification = 0;
+            if (CreatureTemplate const* info = sObjectMgr->GetCreatureTemplate(entry))
+            {
+                if (CreatureModel const* model = info->GetFirstValidModel())
+                    display = model->CreatureDisplayID;
+                classification = uint32(info->Classification);
+            }
+            return std::to_string(entry) + "," + std::to_string(e.Progress) + "," + (e.Registered ? "1" : "0") + ","
+                + std::to_string(display) + "," + std::to_string(classification) + "," + Clean(LocalName(player, BOOK_MONSTER, entry));
+        }
+
+        std::string Totals(State const& state)
+        {
+            return std::to_string(state.AppliedBonus) + "|" + std::to_string(state.Registered[BOOK_MONSTER]) + "|"
+                + std::to_string(state.Registered[BOOK_ITEM]);
+        }
+
+        // Sends lines that start with 'head', packing records up to MAX_TEXT bytes a line.
+        void SendPacked(Player* player, std::string const& head, std::vector<std::string> const& records)
+        {
+            std::string line = head;
+            bool any = false;
+            for (std::string const& record : records)
+            {
+                if (any && line.size() + 1 + record.size() > MAX_TEXT)
+                {
+                    Send(player, line);
+                    line = head;
+                    any = false;
+                }
+                line += (any ? ";" : "") + record;
+                any = true;
+            }
+            if (any)
+                Send(player, line);
+        }
+
+        void SendAll(Player* player)
+        {
+            if (!IsEnabled())
+                return;
+            std::vector<std::pair<uint32, Entry>> monsters;
+            std::vector<std::string> items;
+            std::string totals;
+            {
+                std::lock_guard lk(Lock);
+                auto itr = States.find(player->GetGUID());
+                if (itr == States.end())
+                    return;
+                State const& state = itr->second;
+                for (auto const& [entry, e] : state.Books[BOOK_MONSTER])
+                    monsters.emplace_back(entry, e);
+                for (auto const& [entry, e] : state.Books[BOOK_ITEM])
+                    if (e.Registered)
+                        items.push_back(std::to_string(entry));
+                totals = Totals(state);
+            }
+            std::vector<std::string> monsterRecords;
+            monsterRecords.reserve(monsters.size());
+            for (auto const& [entry, e] : monsters)
+                monsterRecords.push_back(MonsterRecord(player, entry, e));
+
+            Send(player, "B|" + std::to_string(std::max<uint32>(1, Cfg("Codex.Monster.KillsToRegister", 3))) + "|"
+                + std::to_string(Step(BOOK_MONSTER)) + "|" + std::to_string(PerStep(BOOK_MONSTER)) + "|"
+                + std::to_string(Step(BOOK_ITEM)) + "|" + std::to_string(PerStep(BOOK_ITEM)) + "|" + totals);
+            SendPacked(player, "M|", monsterRecords);
+            SendPacked(player, "I|", items);
+            Send(player, "E");
+        }
+    }
+
     // One more step towards registering 'entry'; announces a registration and a reached reward.
     void Advance(Player* player, uint8 book, uint32 entry, uint32 needed, bool quiet = false)
     {
         bool registered = false, milestone = false;
         uint32 count = 0;
         int32 bonus = 0;
+        Entry copy;
+        std::string totals;
         {
             std::lock_guard lk(Lock);
             auto stateItr = States.find(player->GetGUID());
@@ -171,6 +284,18 @@ namespace Codex
                 state.LastName[book] = LocalName(player, book, entry);
             }
             SaveEntry(player, book, entry, e);
+            copy = e;
+            totals = Net::Totals(state);
+        }
+
+        if (!quiet)
+        {
+            if (book == BOOK_MONSTER)
+                Net::Send(player, "m|" + Net::MonsterRecord(player, entry, copy));
+            else if (registered)
+                Net::Send(player, "i|" + std::to_string(entry));
+            if (registered)
+                Net::Send(player, "S|" + totals);
         }
 
         if (!registered || quiet)
@@ -262,6 +387,31 @@ public:
         State const& state = States[player->GetGUID()];
         ChatHandler(player->GetSession()).PSendSysMessage("|cff00ccff[도감]|r 몬스터 %u종, 아이템 %u종 - 보너스 모든 능력치 +%d",
             state.Registered[BOOK_MONSTER], state.Registered[BOOK_ITEM], state.AppliedBonus);
+
+        // the add-on's copy, once the client is in the world and its add-ons listen
+        ObjectGuid const guid = player->GetGUID();
+        player->m_Events.AddEventAtOffset([guid]()
+        {
+            if (Player* online = ObjectAccessor::FindConnectedPlayer(guid))
+                Net::SendAll(online);
+        }, 6s);
+    }
+
+    // The ForeverCodex add-on asks for the books (after a /reload): FCODEX "SYNC", to itself or to its group.
+    static void OnAsk(Player* player, std::string const& prefix, std::string const& text)
+    {
+        if (player && prefix == Net::PREFIX && text == "SYNC" && !player->GetSession()->IsBot())
+            Net::SendAll(player);
+    }
+
+    void OnAddonMessageSent(Player* player, uint32 /*type*/, std::string const& prefix, std::string const& text, Player* /*receiver*/) override
+    {
+        OnAsk(player, prefix, text);
+    }
+
+    void OnAddonMessageSent(Player* player, uint32 /*type*/, std::string const& prefix, std::string const& text, Group* /*group*/) override
+    {
+        OnAsk(player, prefix, text);
     }
 
     void OnLogout(Player* player) override

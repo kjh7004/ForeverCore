@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: Forever Codex (도감)
+## Notes: 몬스터 도감과 아이템 도감을 창으로 보여 줍니다. /도감 또는 키 설정 > 애드온에서 단축키
+## Version: 1.0.0
+## SavedVariables: ForeverCodexDB
+## DefaultState: enabled
+
+ForeverCodex.lua
