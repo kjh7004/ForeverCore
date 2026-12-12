@@ -37,6 +37,7 @@
 #include "WorldFactionMix.h"
 #include "Fleet/WorldPvpConfig.h"
 #include "Fleet/RaidSquads.h"
+#include <shared_mutex>
 #include "Chat.h"
 #include "CustomHooks.h"
 #include "SkyborneIsle.h"
@@ -1519,18 +1520,21 @@ void WorldBotSpawner::ResetStarterGearOnce(Player* bot)
 
 
 // ---- raid squads (습격대) ----------------------------------------------------------------------------------------------------------
-// On a PvP realm, now and then (Squad.IntervalMin per player, Squad.ChancePct) two or three offline pool bots of the enemy faction, of
-// any level in Squad.MinLevel..MaxLevel, log in and are placed in the spawn ring around a real player. Their gear is refined and given
-// random options (CustomHooks::GearUpRaider, set by scripts/Custom/Refine). idle:raid_squad walks them to him; near him, once a minute
-// the squad rolls its mood (Squad.AttackPct: fall on him, else mock him), and the player is told what they say. After Squad.LifeMin, or
-// when he leaves the open world, they log out.
+// On a PvP realm, now and then (Squad.IntervalMin, Squad.ChancePct, at most Squad.MaxActive at once) two or three offline pool bots of one
+// faction, of any level in Squad.MinLevel..MaxLevel, log in next to a prey of the other faction: a real player (Squad.PlayerTargetPct) or
+// a world bot, anywhere in the open world. Their gear is refined and given random options (CustomHooks::GearUpRaider, set by
+// scripts/Custom/Refine). idle:raid_squad walks them to the prey; near it, once a minute the squad rolls its mood (Squad.AttackPct for a
+// player, Squad.BotAttackPct for a bot: fall on it, else mock it). When the prey dies or gets away they look for the next enemy near them,
+// so a squad roams and hunts. Real players near a squad are told what it says. After Squad.LifeMin they log out.
+// The other side defends itself: free world bots help a friend under attack (idle:world_pvp_defend) and call for help.
 namespace
 {
     struct SquadCfg
     {
         bool enable = true;
-        uint32 interval_ms = 30u * 60000u, chance = 60, min_size = 2, max_size = 3, min_level = 10, max_level = 60;
-        uint32 attack_pct = 20, life_ms = 20u * 60000u, min_player_level = 1, refine_min = 3, refine_max = 10;
+        uint32 interval_ms = 10u * 60000u, chance = 70, max_active = 4, player_pct = 30, min_size = 2, max_size = 3, min_level = 10, max_level = 60;
+        uint32 attack_pct = 20, bot_attack_pct = 70, life_ms = 20u * 60000u, min_player_level = 1, refine_min = 3, refine_max = 10;
+        float hunt_radius = 400.f;
         bool announce = true;
     };
 
@@ -1539,17 +1543,21 @@ namespace
         auto u = [](char const* k, int32 d) { return uint32(std::max<int32>(0, sConfigMgr->GetIntDefault(k, d, true))); };
         SquadCfg c;
         c.enable = sConfigMgr->GetBoolDefault("Playerbot.World.Squad.Enable", true, true);
-        c.interval_ms = std::max<uint32>(1, u("Playerbot.World.Squad.IntervalMin", 30)) * 60000u;
-        c.chance = std::min<uint32>(100, u("Playerbot.World.Squad.ChancePct", 60));
+        c.interval_ms = std::max<uint32>(1, u("Playerbot.World.Squad.IntervalMin", 10)) * 60000u;
+        c.chance = std::min<uint32>(100, u("Playerbot.World.Squad.ChancePct", 70));
+        c.max_active = std::min<uint32>(50, u("Playerbot.World.Squad.MaxActive", 4));
+        c.player_pct = std::min<uint32>(100, u("Playerbot.World.Squad.PlayerTargetPct", 30));
         c.min_size = std::clamp<uint32>(u("Playerbot.World.Squad.MinSize", 2), 1, 5);
         c.max_size = std::clamp<uint32>(u("Playerbot.World.Squad.MaxSize", 3), c.min_size, 5);
         c.min_level = std::clamp<uint32>(u("Playerbot.World.Squad.MinLevel", 10), 1, 60);
         c.max_level = std::clamp<uint32>(u("Playerbot.World.Squad.MaxLevel", 60), c.min_level, 60);
         c.attack_pct = std::min<uint32>(100, u("Playerbot.World.Squad.AttackPct", 20));
+        c.bot_attack_pct = std::min<uint32>(100, u("Playerbot.World.Squad.BotAttackPct", 70));
         c.life_ms = std::max<uint32>(1, u("Playerbot.World.Squad.LifeMin", 20)) * 60000u;
         c.min_player_level = u("Playerbot.World.Squad.MinPlayerLevel", 1);
         c.refine_min = std::min<uint32>(15, u("Playerbot.World.Squad.RefineMin", 3));
         c.refine_max = std::min<uint32>(15, u("Playerbot.World.Squad.RefineMax", 10));
+        c.hunt_radius = float(std::clamp<uint32>(u("Playerbot.World.Squad.HuntRadius", 400), 50, 2000));
         c.announce = sConfigMgr->GetBoolDefault("Playerbot.World.Squad.Announce", true, true);
         return c;
     }
@@ -1566,12 +1574,57 @@ namespace
         "너희 진영은 다 이 모양이냐?",
         "부활 지점이 어디였더라? 곧 가게 될 텐데.",
     };
+
+    // A place a squad may hunt in: the open world, not a capital, not on a flight.
+    bool HuntGround(Player const* p)
+    {
+        Map const* m = p ? p->GetMap() : nullptr;
+        return p && p->IsInWorld() && m && !m->Instanceable() && !p->IsInFlight() && !p->IsGameMaster()
+            && !::Playerbot::V2::World::IsVanillaCapitalZone(p->GetZoneId());
+    }
+
+    // Real players within 'range' of 'center' (its map's player list: world thread, the maps are not updating now).
+    std::vector<Player*> RealPlayersNear(Player* center, float range)
+    {
+        std::vector<Player*> out;
+        if (!center || !center->GetMap())
+            return out;
+        for (MapReference const& ref : center->GetMap()->GetPlayers())
+            if (Player* p = ref.GetSource(); p && p->GetSession() && !p->GetSession()->IsBot() && p->IsWithinDistInMap(center, range))
+                out.push_back(p);
+        return out;
+    }
+}
+
+// The nearest living enemy of a squad of 'alliance' within the hunt radius of 'from', player or bot (0 = none).
+static Player* FindSquadPrey(Player* from, bool alliance, float radius, std::vector<uint64> const& members)
+{
+    if (!from || !from->GetMap())
+        return nullptr;
+    Player* best = nullptr;
+    float best_d = radius;
+    for (MapReference const& ref : from->GetMap()->GetPlayers())
+    {
+        Player* p = ref.GetSource();
+        if (!p || !p->IsAlive() || (p->GetTeam() == ALLIANCE) == alliance || !HuntGround(p))
+            continue;
+        if (std::find(members.begin(), members.end(), p->GetGUID().GetCounter()) != members.end())
+            continue;
+        float const d = from->GetDistance2d(p);
+        if (d < best_d)
+        {
+            best_d = d;
+            best = p;
+        }
+    }
+    return best;
 }
 
 void WorldBotSpawner::DriveSquads(uint32 now_ms, std::vector<Anchor> const& anchors)
 {
     static SquadCfg cfg;
     static uint32 cfg_read_ms = 0;
+    static uint32 next_squad_ms = 0;
     if (!cfg_read_ms || getMSTimeDiff(cfg_read_ms, now_ms) >= 15000u)
     {
         cfg = ReadSquadCfg();
@@ -1580,68 +1633,83 @@ void WorldBotSpawner::DriveSquads(uint32 now_ms, std::vector<Anchor> const& anch
     LiveWorldPvp const pvp = CurrentWorldPvp();
     bool const realm_ok = cfg.enable && pvp.realm != RealmPvp::None;
 
-    // 1) a new squad for a player whose time has come
-    if (realm_ok && !squad_query_inflight_)
+    // 1) a new squad, now and then, while a real player is online
+    if (realm_ok && !anchors.empty() && !squad_query_inflight_ && squads_.size() < cfg.max_active)
     {
-        for (Anchor const& a : anchors)
+        if (!next_squad_ms)
+            next_squad_ms = now_ms + cfg.interval_ms / 2;
+        else if (int32(now_ms - next_squad_ms) >= 0)
         {
-            Player* target = ObjectAccessor::FindConnectedPlayer(a.guid);
-            if (!target || !target->IsInWorld() || target->GetSession()->IsBot() || target->GetLevel() < cfg.min_player_level)
-                continue;
-            Map const* m = target->GetMap();
-            if (!m || m->Instanceable() || target->IsInFlight() || ::Playerbot::V2::World::IsVanillaCapitalZone(target->GetZoneId()))
-                continue;
-            uint64 const key = a.guid.GetCounter();
-            if (std::any_of(squads_.begin(), squads_.end(), [&](Squad const& q) { return q.target == a.guid; }))
-                continue;
-            auto [it, fresh] = squad_next_ms_.try_emplace(key, now_ms + cfg.interval_ms / 2);   // the first one after half an interval
-            if (!fresh && int32(now_ms - it->second) < 0)
-                continue;
-            if (fresh)
-                continue;
-            it->second = now_ms + cfg.interval_ms;
-            if (urand(1, 100) > cfg.chance)
-                continue;
-
-            bool const enemy_alliance = !a.alliance;
-            uint32 const size = urand(cfg.min_size, cfg.max_size);
-            squad_query_inflight_ = true;
-            ObjectGuid const target_guid = a.guid;
-            queries_.AddCallback(CharacterDatabase.AsyncQuery(Trinity::StringFormat(
-                "SELECT pv.character_guid_low, c.race FROM playerbot_v2_character pv JOIN characters c ON c.guid = pv.character_guid_low "
-                "WHERE c.level BETWEEN {} AND {} AND c.online = 0 AND pv.distribution_level > 0 ORDER BY RAND() LIMIT 120",
-                cfg.min_level, cfg.max_level).c_str())
-                .WithCallback([this, target_guid, enemy_alliance, size](QueryResult res)
+            next_squad_ms = now_ms + cfg.interval_ms;
+            if (urand(1, 100) <= cfg.chance)
             {
-                squad_query_inflight_ = false;
-                Squad q;
-                q.target = target_guid;
-                q.alliance = enemy_alliance;
-                uint32 const now = now_ms_;
-                if (res)
+                // the prey: a real player (PlayerTargetPct) or a free world bot, anywhere in the open world
+                std::vector<Player*> real, bots;
                 {
-                    do
+                    std::shared_lock lock(*HashMapHolder<Player>::GetLock());
+                    for (auto const& [guid, p] : ObjectAccessor::GetPlayers())
                     {
-                        Field* f = res->Fetch();
-                        uint64 const guid = f[0].GetUInt64();
-                        if (IsAllianceRace(f[1].GetUInt8()) != enemy_alliance || pending_.contains(guid)) continue;
-                        if (Services::Owners().GetOwner(guid).account_id != 0 || ::Playerbot::Pool::IsScenarioBot(guid)) continue;
-                        if (ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(guid))) continue;
-                        if (!Services::SessionMgr().LoginBot(ObjectGuid::Create<HighGuid::Player>(guid)).ok) continue;
-                        pending_[guid] = Pending{ target_guid, now, false };
-                        q.members.push_back(guid);
-                    } while (q.members.size() < size && res->NextRow());
+                        if (!p || !p->IsAlive() || !HuntGround(p) || !p->GetSession())
+                            continue;
+                        if (std::any_of(squads_.begin(), squads_.end(), [&](Squad const& q) { return q.target == p->GetGUID(); }))
+                            continue;
+                        if (!p->GetSession()->IsBot())
+                        {
+                            if (p->GetLevel() >= cfg.min_player_level)
+                                real.push_back(p);
+                        }
+                        else if (!p->GetGroup() && owner_.IsAmbientBot(p->GetGUID().GetCounter(), p)
+                                 && !::Playerbot::V2::Squads::Board::Get().Has(p->GetGUID().GetCounter()))
+                            bots.push_back(p);
+                    }
                 }
-                if (q.members.empty())
-                    return;
-                SquadCfg const c = ReadSquadCfg();
-                q.started_ms = now;
-                q.ends_ms = now + c.life_ms;
-                squads_.push_back(std::move(q));
-                TC_LOG_INFO("playerbot.v2", "[squad] {} {} bot(s) of the {} come for player {}", squads_.back().members.size(),
-                            "raiders", enemy_alliance ? "Alliance" : "Horde", target_guid.GetCounter());
-            }));
-            break;   // one query at a time
+                Player* prey = nullptr;
+                if (!real.empty() && (bots.empty() || urand(1, 100) <= cfg.player_pct))
+                    prey = real[urand(0, uint32(real.size()) - 1)];
+                else if (!bots.empty())
+                    prey = bots[urand(0, uint32(bots.size()) - 1)];
+
+                if (prey)
+                {
+                    bool const squad_alliance = prey->GetTeam() != ALLIANCE;
+                    uint32 const size = urand(cfg.min_size, cfg.max_size);
+                    ObjectGuid const prey_guid = prey->GetGUID();
+                    squad_query_inflight_ = true;
+                    queries_.AddCallback(CharacterDatabase.AsyncQuery(Trinity::StringFormat(
+                        "SELECT pv.character_guid_low, c.race FROM playerbot_v2_character pv JOIN characters c ON c.guid = pv.character_guid_low "
+                        "WHERE c.level BETWEEN {} AND {} AND c.online = 0 AND pv.distribution_level > 0 ORDER BY RAND() LIMIT 120",
+                        cfg.min_level, cfg.max_level).c_str())
+                        .WithCallback([this, prey_guid, squad_alliance, size](QueryResult res)
+                    {
+                        squad_query_inflight_ = false;
+                        Squad q;
+                        q.target = prey_guid;
+                        q.alliance = squad_alliance;
+                        uint32 const now = now_ms_;
+                        if (res)
+                        {
+                            do
+                            {
+                                Field* f = res->Fetch();
+                                uint64 const guid = f[0].GetUInt64();
+                                if (IsAllianceRace(f[1].GetUInt8()) != squad_alliance || pending_.contains(guid)) continue;
+                                if (Services::Owners().GetOwner(guid).account_id != 0 || ::Playerbot::Pool::IsScenarioBot(guid)) continue;
+                                if (ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(guid))) continue;
+                                if (!Services::SessionMgr().LoginBot(ObjectGuid::Create<HighGuid::Player>(guid)).ok) continue;
+                                pending_[guid] = Pending{ prey_guid, now, false };
+                                q.members.push_back(guid);
+                            } while (q.members.size() < size && res->NextRow());
+                        }
+                        if (q.members.empty())
+                            return;
+                        q.started_ms = now;
+                        q.ends_ms = now + ReadSquadCfg().life_ms;
+                        TC_LOG_INFO("playerbot.v2", "[squad] {} {} raider(s) come for {}", q.members.size(), squad_alliance ? "Alliance" : "Horde",
+                                    prey_guid.GetCounter());
+                        squads_.push_back(std::move(q));
+                    }));
+                }
+            }
         }
     }
 
@@ -1650,21 +1718,22 @@ void WorldBotSpawner::DriveSquads(uint32 now_ms, std::vector<Anchor> const& anch
     for (auto it = squads_.begin(); it != squads_.end();)
     {
         Squad& q = *it;
-        Player* target = ObjectAccessor::FindConnectedPlayer(q.target);
-        bool const target_ok = target && target->IsInWorld() && target->GetMap() && !target->GetMap()->Instanceable();
-        if (!q.ending && (!realm_ok || !target_ok || int32(now_ms - q.ends_ms) >= 0))
-        {
-            q.ending = true;
-            q.ends_ms = now_ms + 120000u;   // two minutes to finish a fight, then they go whatever happens
-            if (target_ok && q.announced && cfg.announce)
-                ChatHandler(target->GetSession()).SendSysMessage("|cffff2020[습격대]|r 적 습격대가 물러갑니다.");
-        }
-
         std::vector<Player*> live;
         for (uint64 guid : q.members)
             if (Player* bot = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(guid)); bot && bot->IsInWorld())
                 live.push_back(bot);
+        Player* leader = nullptr;
+        for (Player* bot : live)
+            if (bot->IsAlive() && !pending_.contains(bot->GetGUID().GetCounter()) && HuntGround(bot)) { leader = bot; break; }
 
+        if (!q.ending && (!realm_ok || int32(now_ms - q.ends_ms) >= 0))
+        {
+            q.ending = true;
+            q.ends_ms = now_ms + 120000u;   // two minutes to finish a fight, then they go whatever happens
+            if (cfg.announce && leader)
+                for (Player* p : RealPlayersNear(leader, 80.0f))
+                    ChatHandler(p->GetSession()).SendSysMessage("|cffff2020[습격대]|r 적 습격대가 물러갑니다.");
+        }
         if (q.ending)
         {
             bool all_gone = true;
@@ -1681,9 +1750,13 @@ void WorldBotSpawner::DriveSquads(uint32 now_ms, std::vector<Anchor> const& anch
             ++it;
             continue;
         }
+        if (live.empty() && getMSTimeDiff(q.started_ms, now_ms) > 180000u)
+        {
+            it = squads_.erase(it);   // never came (setup failed): drop it
+            continue;
+        }
 
         // gear once the setup is done and it stands in the world
-        float nearest = 1e9f;
         for (Player* bot : live)
         {
             uint64 const id = bot->GetGUID().GetCounter();
@@ -1693,36 +1766,68 @@ void WorldBotSpawner::DriveSquads(uint32 now_ms, std::vector<Anchor> const& anch
                     CustomHooks::GearUpRaider(bot, cfg.refine_min, cfg.refine_max);
                 q.geared.insert(id);
             }
-            if (bot->GetMap() == target->GetMap())
-                nearest = std::min(nearest, bot->GetDistance2d(target));
         }
-        if (live.empty() && getMSTimeDiff(q.started_ms, now_ms) > 180000u)
+
+        // the prey: still there? Else the next enemy near the squad (the hunt goes on wherever they are)
+        Player* target = ObjectAccessor::FindConnectedPlayer(q.target);
+        bool const target_ok = target && target->IsAlive() && HuntGround(target)
+            && (!leader || (leader->GetMap() == target->GetMap() && leader->GetDistance2d(target) < cfg.hunt_radius * 1.5f));
+        if (!target_ok && leader)
         {
-            it = squads_.erase(it);   // never came (setup failed): drop it
+            bool const killed = target && !target->IsAlive() && leader->GetMap() == target->GetMap() && leader->GetDistance2d(target) < 60.0f;
+            if (killed && cfg.announce)
+                for (Player* p : RealPlayersNear(leader, 60.0f))
+                    ChatHandler(p->GetSession()).SendSysMessage("|cffff4040[습격대] " + leader->GetName() + "|r: ㅋㅋㅋ 다음!");
+            target = FindSquadPrey(leader, q.alliance, cfg.hunt_radius, q.members);
+            if (target)
+            {
+                q.target = target->GetGUID();
+                q.next_mood_ms = 0;
+                q.announced = false;
+            }
+            else
+                target = nullptr;
+        }
+        if (!target || (leader && !target_ok && !target->IsAlive()))
+        {
+            // nothing to hunt nearby: the squad goes home a little early
+            if (leader && getMSTimeDiff(q.started_ms, now_ms) > 180000u)
+                q.ends_ms = std::min<uint32>(q.ends_ms, now_ms + 60000u);
+            ++it;
             continue;
         }
 
-        // near him: the mood of the minute, the warning, the taunts
+        float nearest = 1e9f;
+        for (Player* bot : live)
+            if (bot->GetMap() == target->GetMap())
+                nearest = std::min(nearest, bot->GetDistance2d(target));
+        bool const target_real = target->GetSession() && !target->GetSession()->IsBot();
+
+        // near the prey: the mood of the minute, the warning, the taunts
         if (nearest < 45.0f && int32(now_ms - q.next_mood_ms) >= 0)
         {
-            q.attack = urand(1, 100) <= cfg.attack_pct;
+            q.attack = urand(1, 100) <= (target_real ? cfg.attack_pct : cfg.bot_attack_pct);
             q.next_mood_ms = now_ms + 60000u;
         }
-        if (cfg.announce && nearest < 80.0f && !q.announced)
+        if (cfg.announce && nearest < 80.0f && !q.announced && !live.empty())
         {
             q.announced = true;
             std::string names;
             for (Player* bot : live)
                 names += (names.empty() ? "" : ", ") + bot->GetName() + " (" + std::to_string(bot->GetLevel()) + ")";
-            ChatHandler(target->GetSession()).SendSysMessage("|cffff2020[습격대]|r " + std::string(q.alliance ? "얼라이언스" : "호드")
-                + " 습격대가 나타났습니다! " + names);
-            target->PlayDirectSound(8959, target);   // the PvP warning horn
+            for (Player* p : RealPlayersNear(target, 100.0f))
+            {
+                ChatHandler(p->GetSession()).SendSysMessage("|cffff2020[습격대]|r " + std::string(q.alliance ? "얼라이언스" : "호드")
+                    + " 습격대가 나타났습니다! " + names + (p == target ? "" : " → " + target->GetName() + " 을(를) 노립니다"));
+                p->PlayDirectSound(8959, p);   // the PvP warning horn
+            }
         }
         if (cfg.announce && nearest < 30.0f && int32(now_ms - q.next_taunt_ms) >= 0 && !live.empty())
         {
             Player* speaker = live[urand(0, uint32(live.size()) - 1)];
             std::string const line = q.attack ? "덤벼라!" : kSquadTaunts[urand(0, uint32(std::size(kSquadTaunts)) - 1)];
-            ChatHandler(target->GetSession()).SendSysMessage("|cffff4040[습격대] " + speaker->GetName() + "|r: " + line);
+            for (Player* p : RealPlayersNear(target, 50.0f))
+                ChatHandler(p->GetSession()).SendSysMessage("|cffff4040[습격대] " + speaker->GetName() + "|r: " + line);
             q.next_taunt_ms = now_ms + urand(12000u, 25000u);
         }
 

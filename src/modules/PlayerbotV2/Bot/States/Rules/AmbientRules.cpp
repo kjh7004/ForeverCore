@@ -307,6 +307,69 @@ bool RaidSquadFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&
     return true;
 }
 
+
+// ---------- idle:world_pvp_defend / idle:world_pvp_callout ----------
+// On a PvP realm the free world bots stand together against enemy players (raid squads above all): a bot that sees an enemy player
+// fighting one of its own faction within 60 yards joins in, and a bot losing a fight to an enemy player shouts for help (its friends
+// within earshot come by the rule above). Group members have their own versions (assist_friend_pvp, pvp_help_callout).
+static bool PvpRealmOn()
+{
+    F::LiveWorldPvp const w = F::CurrentWorldPvp();
+    return w.cfg.enable && w.realm != F::RealmPvp::None;
+}
+
+bool WorldPvpDefendGate(BotSnapshotView const& s, BotAI&, GroupSnapshotView const&, uint32)
+{
+    if (s.in_combat() || s.is_casting() || !FreeWorldBotForPvp(s))
+        return false;
+    if (V2::Squads::Board::Get().Has(s.guid().GetCounter()))
+        return false;
+    return PvpRealmOn();
+}
+
+bool WorldPvpDefendFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&, BotIntentEmitter& emit, uint32 now_ms)
+{
+    float bx, by, bz;
+    s.position(bx, by, bz);
+    ObjectGuid best;
+    float best_d = 60.0f;
+    for (auto const& e : s.nearby_enemies())
+    {
+        if (!e.is_player || e.hp <= 0 || e.victim.IsEmpty() || e.victim == s.raw().guid || e.untargetable) continue;
+        if (ai.start_attack_recently_refused(e.guid.GetCounter(), now_ms)) continue;
+        bool friend_hit = false;
+        for (auto const& f : s.nearby_friends())
+            if (f.is_player && f.guid == e.victim && f.hp > 0) { friend_hit = true; break; }
+        if (!friend_hit) continue;
+        float const d = std::hypot(e.x - bx, e.y - by);
+        if (d < best_d) { best_d = d; best = e.guid; }
+    }
+    if (best.IsEmpty() || !emit.start_attack(best))
+        return false;
+    ai.set_last_rule_fired("idle:world_pvp_defend");
+    return true;
+}
+
+bool WorldPvpCalloutGate(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&, uint32)
+{
+    if (!s.is_alive() || s.in_group() || !s.is_free_world_bot() || s.in_battleground() || s.is_in_instance()) return false;
+    if (!s.under_player_attack() || s.hp_pct() >= 50) return false;
+    if (!PvpRealmOn()) return false;
+    uint64 const key = (uint64(7) << 32) | uint64(0xBEEFu);
+    return !ai.action_recently_tried(BotAI::ActionKind::BgCallout, key, s.published_at_ms());
+}
+
+bool WorldPvpCalloutFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&, BotIntentEmitter& emit, uint32)
+{
+    static char const* const kCalls[] = { "도와주세요! 적이에요!", "누가 좀 도와줘요!", "습격이다! 다들 모여!", "살려줘요!", "적 진영이 공격해요!" };
+    if (!emit.yell_world(kCalls[urand(0, uint32(std::size(kCalls)) - 1)]))
+        return false;
+    uint64 const key = (uint64(7) << 32) | uint64(0xBEEFu);
+    ai.note_action_retry(BotAI::ActionKind::BgCallout, key, s.published_at_ms());
+    ai.set_last_rule_fired("idle:world_pvp_callout");
+    return true;
+}
+
 // ---------- idle:assist_group_pve ----------
 // PvE mirror of assist_friend_pvp: a group member is in combat with
 // a creature but the bot is OOC. Real players see "my groupmate is
@@ -2589,6 +2652,24 @@ void RegisterAmbientRules(IdleRuleRegistry& r)
         rule.priority = 705;
         rule.gate     = &AssistFriendPvpGate;
         rule.fire     = &AssistFriendPvpFire;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:world_pvp_callout";
+        rule.priority = 707;   // a shout costs nothing and does not stop the fight
+        rule.min_interval_ms = 2000;
+        rule.gate     = &WorldPvpCalloutGate;
+        rule.fire     = &WorldPvpCalloutFire;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:world_pvp_defend";
+        rule.priority = 705;
+        rule.min_interval_ms = 1000;
+        rule.gate     = &WorldPvpDefendGate;
+        rule.fire     = &WorldPvpDefendFire;
         r.register_rule(std::move(rule));
     }
     {
