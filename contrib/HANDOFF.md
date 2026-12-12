@@ -81,4 +81,16 @@
   - 강화 NPC 장비 화면에 옵션 표시 + 골드로 다시 뽑기. 설정 contrib/affix/zz-affix.conf
   - 확인할 것: 클라이언트 툴팁이 PROP 슬롯 마법부여 이름을 보여 주는지 (안 보이면 채팅/NPC 화면으로는 보임)
 - 클라우드 컴파일 검사: cmake -G Ninja -DSCRIPTS=static -DTOOLS=0 후 ninja <스크립트 .o> 만 빌드
-- 남은 것: 일일 현상금, 보물 상자 (봇 동료 성장은 사용자가 뺌)
+- 일일 현상금 완성 (컴파일 검사 통과): Custom/Bounty/custom_bounty.cpp, 캐릭터 DB 테이블 custom_bounty
+  (sql/custom/characters/2026_12_12_00_characters_custom_bounty.sql), 설정 contrib/bounty/zz-bounty.conf,
+  강화 NPC 첫 화면 "오늘의 현상금 보기"
+- 보물 상자 완성 (컴파일 검사 통과): Custom/Treasure/custom_treasure.cpp, 게임오브젝트 9100010
+  (sql/custom/world/2026_12_12_02_world_custom_treasure.sql, 2843 상자 모양 복사, goober), 설정 contrib/treasure/zz-treasure.conf
+- 봇 동료 성장은 사용자가 뺌
+- 전부 push 함 ([skip ci], 빌드 안 함). 빌드는 사용자가 말하면 시작:
+  빌드 = 빈 커밋 또는 아무 커밋을 [skip ci] 없이 push → Actions "Windows x64" → Artifact TrinityCoreMasterWin64VS2022
+- 빌드 후 설치할 것 (사용자 PC, Claude 가 직접): worldserver.exe 교체 (원래 것 백업),
+  sql/custom/hotfixes/2026_12_12_01_hotfixes_custom_affix.sql, sql/custom/world/2026_12_12_02_world_custom_treasure.sql,
+  sql/custom/characters/2026_12_12_00_characters_custom_bounty.sql 을 서버팩 같은 폴더에,
+  zz-affix.conf, zz-bounty.conf, zz-treasure.conf 를 server/worldserver.conf.d 에 (zz-elite.conf 는 이미 넣음)
+- 빌드가 MySQL 8.4.x 가 아닌 헤더로 바뀌면 TCE00011 로 안 켜짐 → 서버팩 libmysql.dll 버전 맞출 것

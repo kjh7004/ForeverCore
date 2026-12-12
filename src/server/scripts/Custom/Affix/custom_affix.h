@@ -32,7 +32,9 @@ namespace Affix
     bool CanHaveAffixes(Item const* item);
     // The affixes now on the item, as the tooltip shows them ("적중 시 발동: 전격 (10%)", "+8 힘").
     std::vector<std::string> GetAffixNames(Item const* item);
-    // Rolls new affixes onto the item (equipped or not). Returns true when one of them is legendary.
+    // Rolls new affixes onto the item (equipped or not) and tells the player under 'header'. Returns true when one of
+    // them is legendary.
+    bool Roll(Player* player, Item* item, char const* header);
     bool Reroll(Player* player, Item* item);
     bool IsRerollEnabled();
     uint64 GetRerollCost(Item const* item);

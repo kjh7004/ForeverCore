@@ -312,12 +312,17 @@ namespace Affix
         return std::any_of(rolled.begin(), rolled.end(), [](Rolled const& r) { return r.Tier == TIER_LEGENDARY; });
     }
 
-    bool Reroll(Player* player, Item* item)
+    bool Roll(Player* player, Item* item, char const* header)
     {
         std::vector<Rolled> rolled = RollFor(item);
         SetAffixes(player, item, rolled);
-        Tell(player, item, rolled, "새 랜덤 옵션");
+        Tell(player, item, rolled, header);
         return HasLegendary(rolled);
+    }
+
+    bool Reroll(Player* player, Item* item)
+    {
+        return Roll(player, item, "새 랜덤 옵션");
     }
 }
 
