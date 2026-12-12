@@ -396,14 +396,14 @@ struct npc_refine_master : public ScriptedAI
         }
         AddGossipItemFor(player, GossipOptionNpc::None, "강화 규칙 보기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_RULES);
         if (Bounty::IsEnabled())
-            AddGossipItemFor(player, GossipOptionNpc::None, "|cffffd100오늘의 현상금 보기|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BOUNTY);
+            AddGossipItemFor(player, GossipOptionNpc::None, "|cffffd100현상금 보기|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BOUNTY);
         SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
     }
 
     void ShowBounty(Player* player)
     {
         ClearGossipMenuFor(player);
-        AddGossipItemFor(player, GossipOptionNpc::None, "|cffffd100[오늘의 현상금]|r 하루에 한 번 바뀝니다", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BOUNTY);
+        AddGossipItemFor(player, GossipOptionNpc::None, "|cffffd100[현상금]|r 몬스터 종류별 사냥 의뢰", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BOUNTY);
         for (std::string const& line : Bounty::GetLines(player))
             AddGossipItemFor(player, GossipOptionNpc::None, line, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BOUNTY);
         AddGossipItemFor(player, GossipOptionNpc::None, "돌아가기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);

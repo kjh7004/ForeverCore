@@ -94,3 +94,4 @@
   sql/custom/characters/2026_12_12_00_characters_custom_bounty.sql 을 서버팩 같은 폴더에,
   zz-affix.conf, zz-bounty.conf, zz-treasure.conf 를 server/worldserver.conf.d 에 (zz-elite.conf 는 이미 넣음)
 - 빌드가 MySQL 8.4.x 가 아닌 헤더로 바뀌면 TCE00011 로 안 켜짐 → 서버팩 libmysql.dll 버전 맞출 것
+- 현상금 주기를 설정으로 (Bounty.PeriodHours, 기본 1 = 매시간 정각, 24 = 매일 ResetHour 시). 황금 몬스터 골드 5000코퍼 x 레벨 (사용자 서버 설정도)

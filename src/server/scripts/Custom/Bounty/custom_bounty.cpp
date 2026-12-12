@@ -17,7 +17,8 @@
 
 // Daily bounties for a private, offline realm.
 //
-//  - Every day (Bounty.ResetHour, server local time) each character gets a few bounties: kill a number of creatures
+//  - Every period (Bounty.PeriodHours: 1 = every hour on the hour, 24 = every day at Bounty.ResetHour, server local
+//    time) each character gets a few bounties: kill a number of creatures
 //    of one type (beasts, undead, humanoids ...). Only creatures that are not gray to the player count; kills by the
 //    player's bots count for the player.
 //  - Each finished bounty pays gold, experience and refine stones; finishing all of them pays a bonus.
@@ -92,13 +93,35 @@ namespace Bounty
         }
     }
 
-    // Today's number (year * 1000 + day of the year) in server local time, the day starting at Bounty.ResetHour.
+    uint32 PeriodHours() { return std::clamp<uint32>(Cfg("Bounty.PeriodHours", 1), 1, 24); }
+
+    // Number of the current period. Daily: year * 1000 + day of the year in server local time, the day starting at
+    // Bounty.ResetHour. Shorter periods: whole periods of hours since the epoch (so they turn on the hour).
     uint32 Today()
     {
-        time_t const shifted = GameTime::GetGameTime() - time_t(std::min<uint32>(Cfg("Bounty.ResetHour", 6), 23)) * HOUR;
-        tm local = TimeBreakdown(shifted);
-        return uint32(local.tm_year + 1900) * 1000 + uint32(local.tm_yday);
+        time_t const now = GameTime::GetGameTime();
+        uint32 const hours = PeriodHours();
+        if (hours >= 24)
+        {
+            time_t const shifted = now - time_t(std::min<uint32>(Cfg("Bounty.ResetHour", 6), 23)) * HOUR;
+            tm local = TimeBreakdown(shifted);
+            return uint32(local.tm_year + 1900) * 1000 + uint32(local.tm_yday);
+        }
+        return uint32(now / (time_t(hours) * HOUR)) | 0x80000000;   // never equal to a daily number
     }
+
+    // Minutes until the next period (shorter periods only; 0 for daily).
+    uint32 MinutesLeft()
+    {
+        uint32 const hours = PeriodHours();
+        if (hours >= 24)
+            return 0;
+        time_t const period = time_t(hours) * HOUR;
+        time_t const now = GameTime::GetGameTime();
+        return uint32((period - now % period + MINUTE - 1) / MINUTE);
+    }
+
+    char const* PeriodWord() { return PeriodHours() >= 24 ? "오늘의 현상금" : "이번 현상금"; }
 
     std::vector<uint32> Types()
     {
@@ -206,12 +229,16 @@ namespace Bounty
         }
         uint64 gold = uint64(Cfg("Bounty.GoldPerLevel", 1000)) * player->GetLevel();
         lines.push_back("보상 (하나마다): " + Money(gold) + ", 경험치, 강화석 " + std::to_string(Cfg("Bounty.Stones", 1)) + "개");
+        if (uint32 minutes = MinutesLeft())
+            lines.push_back("다음 현상금까지 " + std::to_string(minutes) + "분");
+        else
+            lines.push_back("매일 " + std::to_string(std::min<uint32>(Cfg("Bounty.ResetHour", 6), 23)) + "시에 바뀝니다");
         return lines;
     }
 
     void Announce(Player* player, State const& state, bool fresh)
     {
-        std::string line = std::string("|cffffd100[") + (fresh ? "새 현상금" : "오늘의 현상금") + "]|r ";
+        std::string line = std::string("|cffffd100[") + (fresh ? "새 현상금" : PeriodWord()) + "]|r ";
         for (std::size_t i = 0; i < state.Tasks.size(); ++i)
         {
             Task const& t = state.Tasks[i];
@@ -260,11 +287,11 @@ namespace Bounty
         uint32 stones = Cfg("Bounty.AllDoneStones", 2);
         if (stones)
             player->AddItem(StoneFor(player->GetLevel()), stones);
-        std::string line = "|cffff8000[오늘의 현상금 전부 완료]|r 추가 보상 " + Money(gold);
+        std::string line = std::string("|cffff8000[") + PeriodWord() + " 전부 완료]|r 추가 보상 " + Money(gold);
         if (stones)
             line += ", 강화석 " + std::to_string(stones) + "개";
         ChatHandler(player->GetSession()).SendSysMessage(line);
-        player->GetSession()->SendNotification("오늘의 현상금 전부 완료!");
+        player->GetSession()->SendNotification("%s 전부 완료!", PeriodWord());
     }
 }
 
@@ -331,11 +358,12 @@ public:
 
         uint32 const type = killed->GetCreatureType();
         Task finished;
-        bool paid = false, bonus = false;
+        bool paid = false, bonus = false, fresh = false;
         std::string progress;
+        State announce;
         {
             std::lock_guard lk(Lock);
-            State& state = Current(player);
+            State& state = Current(player, &fresh);
             for (Task& t : state.Tasks)
             {
                 if (t.Done || t.CreatureType != type)
@@ -358,7 +386,12 @@ public:
             }
             if (paid || !progress.empty())
                 Save(player->GetGUID(), state);
+            if (fresh)
+                announce = state;
         }
+
+        if (fresh)
+            Announce(player, announce, true);   // a new period began while playing
 
         if (!progress.empty() && sConfigMgr->GetBoolDefault("Bounty.ShowProgress", true, true))
             ChatHandler(player->GetSession()).SendSysMessage(progress);
