@@ -1,0 +1,46 @@
+# 랜덤 옵션 후보 (koKR 71346 데이터에서 확인한 마법 번호). 다음 작업에서 hotfix spell_item_enchantment 로 만들 것.
+# kind: proc = 무기 적중 시 발동(enchant Effect 1, EffectArg=spell, EffectPointsMin=확률%), stat = 방어구(Effect 5, arg=스탯 종류), res = 저항(Effect 4, arg=계열)
+# weapons: all / melee / 1h / 2h / dagger / staff (지팡이, 마법봉) / ranged / mace2h ...   tier: 1 일반, 2 희귀, 3 전설
+# kind	spell	이름(툴팁)	tier	weapons	chance%
+proc	2607	전격	1	all	10
+proc	13440	어둠의 화살	1	all	10
+proc	14119	번개 화살	1	all	10
+proc	16407	냉기 작열	1	all	10
+proc	13441	불화살	1	ranged	12
+proc	13439	얼음 화살 (감속)	1	melee	8
+proc	17511	독	1	dagger	15
+proc	13318	분쇄	1	2h	10
+proc	16409	어둠의 화살	2	staff	12
+proc	18081	번개 화살	2	staff	10
+proc	20869	냉기 작열	2	all	8
+proc	18091	신비한 폭발	2	staff	8
+proc	13438	화염구	2	all	8
+proc	16928	방어구 파괴	2	2h	8
+proc	15280	갑옷 쪼개기	2	melee	6
+proc	56	기절	2	mace	4
+proc	16927	빙결	2	melee	6
+proc	89	신경 마비	2	dagger	8
+proc	13897	불타는 무기 (마법부여 불꽃)	2	melee	8
+proc	20004	생명력 흡수	2	melee	6
+proc	20005	빙결의 무기	2	melee	6
+proc	20006	부정의 무기	2	melee	6
+proc	20007	성전사	2	melee	6
+proc	21992	우레폭풍	3	1h	6
+proc	21162	설퍼라스 - 화염구	3	2h	6
+proc	21179	연쇄 번개	3	staff	5
+proc	16921	연쇄 번개	3	all	5
+proc	18211	어둠의 화살	3	dagger	6
+proc	16916	용사의 힘	3	2h	4
+proc	21153	각골의 검 (방어도 크게 감소)	3	2h	4
+proc	21152	대지진 (기절)	3	mace2h	3
+# 방어구: 스탯 종류 3 민첩 4 힘 5 지능 6 정신력 7 체력, 저항 계열 1 신성 2 화염 3 자연 4 냉기 5 암흑 6 비전
+stat	4	힘	1	armor	5-15
+stat	3	민첩	1	armor	5-15
+stat	7	체력	1	armor	5-15
+stat	5	지능	1	armor	5-15
+stat	6	정신력	1	armor	5-15
+res	2	화염 저항	1	armor	10-25
+res	4	냉기 저항	1	armor	10-25
+res	3	자연 저항	1	armor	10-25
+res	5	암흑 저항	1	armor	10-25
+res	6	비전 저항	1	armor	10-25

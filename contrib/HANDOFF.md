@@ -37,3 +37,9 @@
 ## 빌드 이력
 - 832dcad: 강화 (컴파일 성공, DLL 복사 단계 실패로 Artifact 없음)
 - c60c2d3: 강화 + 타격감, DLL 복사 단계 continue-on-error
+
+## 데이터 분석 결과 (2026-12-12)
+- `contrib/affix/db2dump.cpp`: koKR DB2 를 서버 코드(DB2Store)로 읽어 TSV 로 뽑는 도구 (libshared/libdatabase/libcommon 링크)
+- `contrib/affix/item_spells.tsv`: 무기·방어구의 아이템 마법 (trigger 2 = 적중 시, 고유 마법 45종), `enchants.tsv`: 마법부여 2221개 (발동형 63개, 스탯형 45개)
+- `contrib/affix/affix_pool.tsv`: 고른 후보 목록 (무기 종류·등급별). 서버에서 발동 확률은 enchant EffectPointsMin(%) 를 그대로 씀 (Player.cpp CastItemCombatSpell)
+- 이름 문자열의 $k1 같은 토큰은 클라이언트가 바꾸므로, 새 마법부여 이름은 숫자를 직접 적을 것 ("힘 +12")
