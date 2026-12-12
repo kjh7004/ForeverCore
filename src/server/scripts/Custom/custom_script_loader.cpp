@@ -19,6 +19,7 @@
 void AddClassicScripts();
 void AddSC_custom_refine();
 void AddSC_custom_hitfeel();
+void AddSC_custom_combo();
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -27,4 +28,5 @@ void AddCustomScripts()
     AddClassicScripts();
     AddSC_custom_refine();
     AddSC_custom_hitfeel();
+    AddSC_custom_combo();
 }
