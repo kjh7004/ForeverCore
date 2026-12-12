@@ -135,3 +135,5 @@
 - 크래시 수정: Player::RemovePet의 ASSERT(현재 우리 펫 번호 불일치, 봇 사냥꾼이 죽고 부활하며 펫 부르기 할 때)를 오류 로그 + 우리 정보 건너뛰기로 바꿈. 빌드 필요.
 - 타이탄의 손아귀: zz-proficiency.conf에 titangrip (SetCanTitanGrip, 양손 도끼/둔기/도검, 패널티 없음). 퀘스트 아이템 드랍 배율 Rate.Drop.Item.Quest(LootStoreItem::Roll, needs_quest, 사용자 PC zz-9-local.conf에 2). 빌드 필요.
 - [미해결 2026-12-12 밤] 습격대가 진짜 플레이어(사용자 guid 3038 "데스")를 노린 경우: 봇들은 로그인(Bot logic attached: Walden/Galenia/Omashan)하지만 이후 "[world] placed"도 "abandon"도 로그가 없음 → 배치(DrivePending)가 안 됨. 봇 대상 습격대는 placed 됨(예: 977 → Iwald, Ithilwen). 다음에 pending_이 어디서 지워지는지(드레인/웨이크/다른 패스), SetupDone 여부, PlaceNear 실패 로그를 확인할 것. 참고: zz-squad.conf 변경은 .reload config가 있어야 적용됨(sConfigMgr 재조회일 뿐).
+- 해결: 습격대가 플레이어를 노릴 때 배치 안 되던 원인 = PlaceNear의 RaceFitsStartZone(시작 지역엔 그 종족만). 습격대 멤버는 PlaceNear(..., squad=true)로 건너뜀.
+- 공격대 습격 2단계(Playerbot.World.Raid.*, contrib/raid/zz-raid.conf): WorldBotSpawner::DriveRaids. 마을 18곳(여관 주인 entry로 위치를 찾음, 대도시 6곳 포함). 55~60레벨 15~30명 로그인 → SetupDone 뒤 마을 90y 밖으로 TeleportTo → 강화 장비 → Squads 보드에 raid=true 링크(idle:raid_squad가 근처 적(경비병 포함) 공격, 없으면 여관으로 진군). DefenseBoard로 그 진영 자유 월드 봇이 DefenseRadius 안이면 idle:town_defense(704)로 모여 싸움. 전 서버 공지(시작·도착·격퇴·철수). 5분의 4가 쓰러지면 격퇴.

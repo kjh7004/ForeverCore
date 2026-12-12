@@ -251,6 +251,33 @@ bool RaidSquadFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&
     if (l->map != s.map_id())
         return true;   // the target is elsewhere: wait for the squad to end (the world thread sends it home)
 
+    if (l->raid)
+    {
+        // A town raid: fight whatever is hostile around (guards, players, bots), else march on the town.
+        float rx, ry, rz;
+        s.position(rx, ry, rz);
+        NearbyUnit const* foe = nullptr;
+        float foe_d = 35.0f;
+        for (auto const& u : s.nearby_enemies())
+        {
+            if (u.hp <= 0 || u.untargetable || !u.in_los || std::fabs(u.z - rz) > 12.0f) continue;
+            if (ai.start_attack_recently_refused(u.guid.GetCounter(), now_ms)) continue;
+            float const d = std::hypot(u.x - rx, u.y - ry);
+            if (d < foe_d) { foe_d = d; foe = &u; }
+        }
+        if (foe)
+        {
+            emit.start_attack(foe->guid);
+            return true;
+        }
+        float const angle = float(l->slot) * 0.7f + float(s.bot_id() % 11) * 0.2f;
+        float const ring = 6.0f + float(l->slot % 4) * 4.0f;
+        float const px = l->x + std::cos(angle) * ring, py = l->y + std::sin(angle) * ring;
+        if (std::hypot(px - rx, py - ry) > 6.0f && !emit.move_already_emitted(px, py, l->z))
+            emit.move_to(px, py, l->z, /*run*/ true);
+        return true;
+    }
+
     float bx, by, bz;
     s.position(bx, by, bz);
     NearbyUnit const* target = nullptr;
@@ -367,6 +394,59 @@ bool WorldPvpCalloutFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView 
     uint64 const key = (uint64(7) << 32) | uint64(0xBEEFu);
     ai.note_action_retry(BotAI::ActionKind::BgCallout, key, s.published_at_ms());
     ai.set_last_rule_fired("idle:world_pvp_callout");
+    return true;
+}
+
+
+// ---------- idle:town_defense ----------
+// A town under a raid (Fleet/RaidSquads.h DefenseBoard): the free world bots of the defending side within its radius go there and fight
+// the raiders (the enemy players they meet; idle:world_pvp_defend helps a friend under attack on the way).
+bool TownDefenseGate(BotSnapshotView const& s, BotAI&, GroupSnapshotView const&, uint32)
+{
+    if (s.in_combat() || s.is_casting() || !s.is_alive() || s.in_group() || !s.is_free_world_bot() || s.in_battleground() || s.is_in_instance())
+        return false;
+    if (V2::Squads::Board::Get().Has(s.guid().GetCounter()))
+        return false;
+    auto keep = V2::Squads::DefenseBoard::Get().Current();
+    if (!keep || keep->empty())
+        return false;
+    float bx, by, bz;
+    s.position(bx, by, bz);
+    for (auto const& d : *keep)
+        if (d.map == s.map_id() && d.alliance == s.is_alliance() && s.level() >= d.min_level && std::hypot(d.x - bx, d.y - by) < d.radius)
+            return true;
+    return false;
+}
+
+bool TownDefenseFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&, BotIntentEmitter& emit, uint32 now_ms)
+{
+    auto keep = V2::Squads::DefenseBoard::Get().Current();
+    if (!keep)
+        return false;
+    float bx, by, bz;
+    s.position(bx, by, bz);
+    V2::Squads::Defense const* town = nullptr;
+    for (auto const& d : *keep)
+        if (d.map == s.map_id() && d.alliance == s.is_alliance() && std::hypot(d.x - bx, d.y - by) < d.radius) { town = &d; break; }
+    if (!town)
+        return false;
+    ai.set_last_rule_fired("idle:town_defense");
+    // an enemy player (a raider) in reach: fight it
+    NearbyUnit const* foe = nullptr;
+    float foe_d = 45.0f;
+    for (auto const& u : s.nearby_enemies())
+    {
+        if (!u.is_player || u.hp <= 0 || u.untargetable || !u.in_los) continue;
+        if (ai.start_attack_recently_refused(u.guid.GetCounter(), now_ms)) continue;
+        float const d = std::hypot(u.x - bx, u.y - by);
+        if (d < foe_d) { foe_d = d; foe = &u; }
+    }
+    if (foe)
+        return emit.start_attack(foe->guid);
+    float const angle = float(s.bot_id() % 17) * 0.37f;
+    float const px = town->x + std::cos(angle) * 15.0f, py = town->y + std::sin(angle) * 15.0f;
+    if (std::hypot(px - bx, py - by) > 10.0f && !emit.move_already_emitted(px, py, town->z))
+        emit.move_to(px, py, town->z, /*run*/ true);
     return true;
 }
 
@@ -2652,6 +2732,15 @@ void RegisterAmbientRules(IdleRuleRegistry& r)
         rule.priority = 705;
         rule.gate     = &AssistFriendPvpGate;
         rule.fire     = &AssistFriendPvpFire;
+        r.register_rule(std::move(rule));
+    }
+    {
+        IdleRule rule;
+        rule.name     = "idle:town_defense";
+        rule.priority = 704;   // with the hunt: a town under attack calls its own side
+        rule.min_interval_ms = 1000;
+        rule.gate     = &TownDefenseGate;
+        rule.fire     = &TownDefenseFire;
         r.register_rule(std::move(rule));
     }
     {

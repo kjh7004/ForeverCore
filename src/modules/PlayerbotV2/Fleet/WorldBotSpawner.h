@@ -23,6 +23,7 @@
 #include "ObjectGuid.h"
 #include <unordered_map>
 #include <unordered_set>
+#include "RaidSquads.h"
 #include <vector>
 #include <string>
 
@@ -187,6 +188,23 @@ private:
     std::vector<Squad> squads_;
     std::unordered_map<uint64, uint32> squad_next_ms_;   // per target player: when a squad may come next
     bool squad_query_inflight_ = false;
+    // Town raids (공격대, Playerbot.World.Raid.*): 15-30 enemy bots in refined gear march on a town or a capital.
+    void DriveRaids(uint32 now_ms, std::vector<Anchor> const& anchors, std::unordered_map<uint64, ::Playerbot::V2::Squads::Link>& links);
+    struct TownRaid
+    {
+        uint32 town = 0;                 // index in the town table
+        uint32 map = 0;
+        float x = 0, y = 0, z = 0;       // the town (its inn)
+        float sx = 0, sy = 0, sz = 0;    // where the raid gathers before it marches in
+        bool alliance = false;           // the raiders' side
+        std::vector<uint64> members;
+        std::unordered_set<uint64> placed, geared;
+        uint32 started_ms = 0, ends_ms = 0;
+        bool arrived = false, ending = false;
+        uint32 peak = 0;
+    };
+    std::vector<TownRaid> raids_;
+    bool raid_query_inflight_ = false;
     void DriveDespawn(uint32 now_ms, std::vector<Anchor> const& anchors);
     void DriveSpawn(uint32 now_ms, std::vector<Anchor> const& anchors);
     void DriveWake(uint32 now_ms, Anchor const& a, uint32 want);
@@ -217,7 +235,8 @@ private:
     bool GatherFree(BotId id, Player* p, uint32 now_ms) const;                // a world bot free to join a gathering or a chat now
     // Level range of the bots around this anchor: its zone's, lifted to MinLevel, except on Zephras Isle (Fleet/SkyborneIsle.h).
     void WindowFor(Anchor const& a, uint8& lo, uint8& hi) const;
-    bool PlaceNear(Player* bot, Player* anchor);
+    // squad: a raid squad member (Fleet/RaidSquads.h), placed around its prey even in a start zone of the other side
+    bool PlaceNear(Player* bot, Player* anchor, bool squad = false);
     uint32 AreaCapFor(uint32 zone) const;
     void StepOffStack(Player* bot);
     uint32 CountAmbientNear(Anchor const& a) const;

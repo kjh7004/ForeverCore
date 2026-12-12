@@ -71,6 +71,7 @@
 #include "DB2Structure.h"
 #include "Map.h"
 #include "MapManager.h"
+#include "PhasingHandler.h"
 #include "Creature.h"
 #include "GameObject.h"
 #include "ObjectAccessor.h"
@@ -1160,11 +1161,11 @@ uint32 WorldBotSpawner::AreaCapFor(uint32 zone) const
     return cfg_.area_cap_outdoors;
 }
 
-bool WorldBotSpawner::PlaceNear(Player* bot, Player* anchor)
+bool WorldBotSpawner::PlaceNear(Player* bot, Player* anchor, bool squad)
 {
     ++n_place_calls_;
-    // A start zone takes only the races that start there (a troll is not put in Deathknell).
-    if (!::Playerbot::V2::World::RaceFitsStartZone(bot->GetRace(), bot->GetLevel(), anchor->GetZoneId()))
+    // A start zone takes only the races that start there (a troll is not put in Deathknell). A raid squad comes from outside on purpose.
+    if (!squad && !::Playerbot::V2::World::RaceFitsStartZone(bot->GetRace(), bot->GetLevel(), anchor->GetZoneId()))
         return false;
     Map* map = anchor->GetMap();
     if (!map) return false;
@@ -1332,7 +1333,7 @@ bool WorldBotSpawner::PlaceNear(Player* bot, Player* anchor)
             if (in_town && cfg_.town_hub_cap && crowd_at(h) >= cfg_.town_hub_cap)
             {
                 ++n_place_reject_[7];
-                float const ang = frand(0.0f, 2.0f * float(M_PI));
+                float const ang = frand(0.0f, 6.2831853f);
                 dist = frand(ring_min, ring_max);
                 x = anchor->GetPositionX() + std::cos(ang) * dist;
                 y = anchor->GetPositionY() + std::sin(ang) * dist;
@@ -1340,7 +1341,7 @@ bool WorldBotSpawner::PlaceNear(Player* bot, Player* anchor)
             else
             {
                 if (in_town) { probe_z = h.z; hub = h; at_hub = true; }
-                float const a = frand(0.0f, 2.0f * float(M_PI));
+                float const a = frand(0.0f, 6.2831853f);
                 float const rr = frand(0.0f, h.r);
                 x = h.x + std::cos(a) * rr;
                 y = h.y + std::sin(a) * rr;
@@ -1355,7 +1356,7 @@ bool WorldBotSpawner::PlaceNear(Player* bot, Player* anchor)
         }
         else
         {
-            float const ang = frand(0.0f, 2.0f * float(M_PI));
+            float const ang = frand(0.0f, 6.2831853f);
             dist = frand(ring_min, ring_max);
             x = anchor->GetPositionX() + std::cos(ang) * dist;
             y = anchor->GetPositionY() + std::sin(ang) * dist;
@@ -1433,7 +1434,7 @@ bool WorldBotSpawner::PlaceNear(Player* bot, Player* anchor)
         return false;
     }
 
-    float const o = frand(0.0f, 2.0f * float(M_PI));
+    float const o = frand(0.0f, 6.2831853f);
     // A spot the player can see: the bot does not pop into view there. It appears out of his sight, 110-160 y away, and walks in.
     float ex = 0.0f, ey = 0.0f, ez = 0.0f;
     bool arrive_on_foot = false;
@@ -1441,7 +1442,7 @@ bool WorldBotSpawner::PlaceNear(Player* bot, Player* anchor)
     {
         for (int k = 0; k < 10 && !arrive_on_foot; ++k)
         {
-            float const ang = frand(0.0f, 2.0f * float(M_PI));
+            float const ang = frand(0.0f, 6.2831853f);
             float const d = frand(110.0f, 160.0f);
             float const x = anchor->GetPositionX() + std::cos(ang) * d, y = anchor->GetPositionY() + std::sin(ang) * d;
             if (Dist2D(x, y, bx, by) > 220.0f) continue;
@@ -1844,7 +1845,276 @@ void WorldBotSpawner::DriveSquads(uint32 now_ms, std::vector<Anchor> const& anch
         }
         ++it;
     }
+    DriveRaids(now_ms, anchors, links);
     ::Playerbot::V2::Squads::Board::Get().Publish(std::move(links));
+}
+
+// ---- town raids (공격대) -----------------------------------------------------------------------------------------------------------
+// Now and then (Raid.IntervalMin, Raid.ChancePct, one at a time) 15-30 offline pool bots of level 55-60 log in, are refined and given
+// random options, gather outside a town of the other side (a capital with Raid.CapitalPct) and march on its inn, fighting guards, players
+// and bots on the way. Every real player online is told, and the free world bots of the town's side nearby come to defend it
+// (idle:town_defense). The raid ends when its time is up (Raid.LifeMin) or when four in five of it lie dead.
+namespace
+{
+    struct TownDef { uint32 innkeeper; char const* name; bool alliance; bool capital; };
+    TownDef const kTowns[] =
+    {
+        { 5688, "브릴", false, false }, { 3934, "크로스로드", false, false }, { 6928, "레이저 힐", false, false },
+        { 6747, "블러드후프 마을", false, false }, { 2388, "타렌 밀", false, false }, { 6739, "은빛소나무 숲 공동묘지", false, false },
+        { 6929, "오그리마", false, true }, { 6741, "언더시티", false, true }, { 6746, "썬더 블러프", false, true },
+        { 295, "골드샤이어", true, false }, { 1247, "카라노스", true, false }, { 6790, "다크샤이어", true, false },
+        { 2352, "사우스쇼어", true, false }, { 6736, "아스트라나르", true, false }, { 6727, "레이크샤이어", true, false },
+        { 6740, "스톰윈드", true, true }, { 5111, "아이언포지", true, true }, { 6735, "다르나서스", true, true },
+    };
+
+    struct RaidCfg
+    {
+        bool enable = true;
+        uint32 interval_ms = 60u * 60000u, chance = 100, min_size = 15, max_size = 30, min_level = 55, max_level = 60;
+        uint32 refine_min = 5, refine_max = 12, life_ms = 30u * 60000u, capital_pct = 30, defense_radius = 800, defense_min_level = 1;
+        bool announce = true;
+    };
+
+    RaidCfg ReadRaidCfg()
+    {
+        auto u = [](char const* k, int32 d) { return uint32(std::max<int32>(0, sConfigMgr->GetIntDefault(k, d, true))); };
+        RaidCfg c;
+        c.enable = sConfigMgr->GetBoolDefault("Playerbot.World.Raid.Enable", true, true);
+        c.interval_ms = std::max<uint32>(1, u("Playerbot.World.Raid.IntervalMin", 60)) * 60000u;
+        c.chance = std::min<uint32>(100, u("Playerbot.World.Raid.ChancePct", 100));
+        c.min_size = std::clamp<uint32>(u("Playerbot.World.Raid.MinSize", 15), 1, 40);
+        c.max_size = std::clamp<uint32>(u("Playerbot.World.Raid.MaxSize", 30), c.min_size, 40);
+        c.min_level = std::clamp<uint32>(u("Playerbot.World.Raid.MinLevel", 55), 1, 60);
+        c.max_level = std::clamp<uint32>(u("Playerbot.World.Raid.MaxLevel", 60), c.min_level, 60);
+        c.refine_min = std::min<uint32>(15, u("Playerbot.World.Raid.RefineMin", 5));
+        c.refine_max = std::min<uint32>(15, u("Playerbot.World.Raid.RefineMax", 12));
+        c.life_ms = std::max<uint32>(1, u("Playerbot.World.Raid.LifeMin", 30)) * 60000u;
+        c.capital_pct = std::min<uint32>(100, u("Playerbot.World.Raid.CapitalPct", 30));
+        c.defense_radius = std::clamp<uint32>(u("Playerbot.World.Raid.DefenseRadius", 800), 50, 5000);
+        c.defense_min_level = std::min<uint32>(60, u("Playerbot.World.Raid.DefenseMinLevel", 1));
+        c.announce = sConfigMgr->GetBoolDefault("Playerbot.World.Raid.Announce", true, true);
+        return c;
+    }
+
+    // The inn of each town (its innkeeper's spawn), found once.
+    struct TownSpot { bool found = false; uint32 map = 0; float x = 0, y = 0, z = 0; };
+    std::vector<TownSpot> const& TownSpots()
+    {
+        static std::vector<TownSpot> spots;
+        if (spots.empty())
+        {
+            spots.resize(std::size(kTowns));
+            for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
+                for (std::size_t i = 0; i < std::size(kTowns); ++i)
+                    if (!spots[i].found && data.id == kTowns[i].innkeeper)
+                    {
+                        spots[i].found = true;
+                        spots[i].map = data.mapId;
+                        spots[i].x = data.spawnPoint.GetPositionX();
+                        spots[i].y = data.spawnPoint.GetPositionY();
+                        spots[i].z = data.spawnPoint.GetPositionZ();
+                    }
+        }
+        return spots;
+    }
+
+    void TellAllRealPlayers(std::string const& line, bool center)
+    {
+        std::shared_lock lock(*HashMapHolder<Player>::GetLock());
+        for (auto const& [guid, p] : ObjectAccessor::GetPlayers())
+        {
+            if (!p || !p->GetSession() || p->GetSession()->IsBot() || !p->IsInWorld())
+                continue;
+            ChatHandler(p->GetSession()).SendSysMessage(line);
+            if (center)
+            {
+                p->GetSession()->SendNotification("%s", line.c_str());
+                p->PlayDirectSound(8959, p);   // the PvP warning horn
+            }
+        }
+    }
+}
+
+void WorldBotSpawner::DriveRaids(uint32 now_ms, std::vector<Anchor> const& anchors, std::unordered_map<uint64, ::Playerbot::V2::Squads::Link>& links)
+{
+    static RaidCfg cfg;
+    static uint32 cfg_read_ms = 0;
+    static uint32 next_raid_ms = 0;
+    if (!cfg_read_ms || getMSTimeDiff(cfg_read_ms, now_ms) >= 15000u)
+    {
+        cfg = ReadRaidCfg();
+        cfg_read_ms = now_ms ? now_ms : 1u;
+    }
+
+    // 1) a new raid
+    if (cfg.enable && !anchors.empty() && raids_.empty() && !raid_query_inflight_)
+    {
+        if (!next_raid_ms)
+            next_raid_ms = now_ms + cfg.interval_ms / 2;
+        else if (int32(now_ms - next_raid_ms) >= 0)
+        {
+            next_raid_ms = now_ms + cfg.interval_ms;
+            std::vector<TownSpot> const& spots = TownSpots();
+            bool const capital = urand(1, 100) <= cfg.capital_pct;
+            std::vector<uint32> pick;
+            for (uint32 i = 0; i < std::size(kTowns); ++i)
+                if (spots[i].found && kTowns[i].capital == capital)
+                    pick.push_back(i);
+            if (urand(1, 100) <= cfg.chance && !pick.empty())
+            {
+                uint32 const ti = pick[urand(0, uint32(pick.size()) - 1)];
+                TownRaid r;
+                r.town = ti;
+                r.map = spots[ti].map;
+                r.x = spots[ti].x; r.y = spots[ti].y; r.z = spots[ti].z;
+                r.alliance = !kTowns[ti].alliance;
+                // the gathering place: 90 y out on the ground, else the inn itself
+                r.sx = r.x; r.sy = r.y; r.sz = r.z;
+                float const angle = frand(0.0f, 6.2831853f);
+                if (Map* m = sMapMgr->FindMap(r.map, 0))
+                {
+                    float const gx = r.x + std::cos(angle) * 90.0f, gy = r.y + std::sin(angle) * 90.0f;
+                    float const gz = m->GetHeight(PhasingHandler::GetEmptyPhaseShift(), gx, gy, r.z + 40.0f, true, 80.0f);
+                    if (gz > INVALID_HEIGHT && std::fabs(gz - r.z) < 40.0f)
+                    {
+                        r.sx = gx; r.sy = gy; r.sz = gz;
+                    }
+                }
+                uint32 const size = urand(cfg.min_size, cfg.max_size);
+                raid_query_inflight_ = true;
+                queries_.AddCallback(CharacterDatabase.AsyncQuery(Trinity::StringFormat(
+                    "SELECT pv.character_guid_low, c.race FROM playerbot_v2_character pv JOIN characters c ON c.guid = pv.character_guid_low "
+                    "WHERE c.level BETWEEN {} AND {} AND c.online = 0 AND pv.distribution_level > 0 ORDER BY RAND() LIMIT 400",
+                    cfg.min_level, cfg.max_level).c_str())
+                    .WithCallback([this, r, size](QueryResult res) mutable
+                {
+                    raid_query_inflight_ = false;
+                    if (res)
+                    {
+                        do
+                        {
+                            Field* f = res->Fetch();
+                            uint64 const guid = f[0].GetUInt64();
+                            if (IsAllianceRace(f[1].GetUInt8()) != r.alliance || pending_.contains(guid)) continue;
+                            if (Services::Owners().GetOwner(guid).account_id != 0 || ::Playerbot::Pool::IsScenarioBot(guid)) continue;
+                            if (ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(guid))) continue;
+                            if (!Services::SessionMgr().LoginBot(ObjectGuid::Create<HighGuid::Player>(guid)).ok) continue;
+                            r.members.push_back(guid);
+                        } while (r.members.size() < size && res->NextRow());
+                    }
+                    if (r.members.empty())
+                        return;
+                    RaidCfg const c = ReadRaidCfg();
+                    r.started_ms = now_ms_;
+                    r.ends_ms = now_ms_ + c.life_ms;
+                    if (c.announce)
+                        TellAllRealPlayers("|cffff2020[공격대 습격]|r " + std::string(r.alliance ? "얼라이언스" : "호드") + " 공격대 "
+                            + std::to_string(r.members.size()) + "명이 " + kTowns[r.town].name + "을(를) 공격하러 옵니다! 함께 막아 주세요!", true);
+                    TC_LOG_INFO("playerbot.v2", "[raid] {} {} raiders march on {}", r.members.size(), r.alliance ? "Alliance" : "Horde", r.town);
+                    raids_.push_back(std::move(r));
+                }));
+            }
+        }
+    }
+
+    // 2) the raid that is out
+    std::vector<::Playerbot::V2::Squads::Defense> defenses;
+    for (auto it = raids_.begin(); it != raids_.end();)
+    {
+        TownRaid& r = *it;
+        std::vector<Player*> live;
+        for (uint64 guid : r.members)
+            if (Player* bot = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(guid)); bot && bot->IsInWorld())
+                live.push_back(bot);
+
+        if (!r.ending)
+        {
+            uint32 alive_placed = 0;
+            for (Player* bot : live)
+                if (r.placed.contains(bot->GetGUID().GetCounter()) && bot->IsAlive())
+                    ++alive_placed;
+            r.peak = std::max<uint32>(r.peak, alive_placed);
+            bool const beaten = r.peak >= 3 && alive_placed * 5 <= r.peak;   // four in five of them dead
+            bool const timeout = int32(now_ms - r.ends_ms) >= 0;
+            if (beaten || timeout || (live.empty() && getMSTimeDiff(r.started_ms, now_ms) > 180000u))
+            {
+                r.ending = true;
+                r.ends_ms = now_ms + 120000u;
+                if (cfg.announce)
+                    TellAllRealPlayers(beaten
+                        ? "|cff00ff00[공격대 습격]|r " + std::string(kTowns[r.town].name) + "을(를) 지켜 냈습니다! 공격대가 격퇴되었습니다!"
+                        : "|cffffd100[공격대 습격]|r " + std::string(kTowns[r.town].name) + "을(를) 공격하던 공격대가 물러갑니다.", true);
+            }
+        }
+        if (r.ending)
+        {
+            bool all_gone = true;
+            for (Player* bot : live)
+            {
+                if ((bot->IsInCombat() || bot->IsBeingTeleported()) && int32(now_ms - r.ends_ms) < 0) { all_gone = false; continue; }
+                Services::SessionMgr().LogoutBot(bot->GetGUID());
+            }
+            if (all_gone || int32(now_ms - r.ends_ms) >= 0)
+            {
+                it = raids_.erase(it);
+                continue;
+            }
+            ++it;
+            continue;
+        }
+
+        // set up, then to the gathering place, then refined gear
+        for (Player* bot : live)
+        {
+            uint64 const id = bot->GetGUID().GetCounter();
+            if (!owner_.SetupDone(id) || bot->IsBeingTeleported() || bot->IsInCombat())
+                continue;
+            if (!r.placed.contains(id))
+            {
+                if (!bot->IsAlive())
+                    bot->ResurrectPlayer(1.0f);
+                bot->TeleportTo(r.map, r.sx + frand(-8.0f, 8.0f), r.sy + frand(-8.0f, 8.0f), r.sz + 1.0f, bot->GetOrientation());
+                r.placed.insert(id);
+                continue;
+            }
+            if (!r.geared.contains(id) && bot->GetMapId() == r.map)
+            {
+                if (CustomHooks::GearUpRaider)
+                    CustomHooks::GearUpRaider(bot, cfg.refine_min, cfg.refine_max);
+                r.geared.insert(id);
+            }
+        }
+        if (!r.arrived && r.placed.size() * 2 >= r.members.size() && !r.members.empty())
+        {
+            r.arrived = true;
+            if (cfg.announce)
+                TellAllRealPlayers("|cffff2020[공격대 습격]|r " + std::string(r.alliance ? "얼라이언스" : "호드") + " 공격대가 "
+                    + kTowns[r.town].name + "에 도착했습니다!", true);
+        }
+
+        uint8 slot = 0;
+        for (Player* bot : live)
+        {
+            ::Playerbot::V2::Squads::Link l;
+            l.raid = true;
+            l.map = r.map;
+            l.x = r.x; l.y = r.y; l.z = r.z;
+            l.attack = true;
+            l.slot = slot++;
+            links[bot->GetGUID().GetCounter()] = l;
+        }
+        if (r.arrived)
+        {
+            ::Playerbot::V2::Squads::Defense d;
+            d.map = r.map; d.x = r.x; d.y = r.y; d.z = r.z;
+            d.alliance = !r.alliance;
+            d.radius = float(cfg.defense_radius);
+            d.min_level = uint8(cfg.defense_min_level);
+            defenses.push_back(d);
+        }
+        ++it;
+    }
+    ::Playerbot::V2::Squads::DefenseBoard::Get().Publish(std::move(defenses));
 }
 
 void WorldBotSpawner::DrivePending(uint32 now_ms, std::vector<Anchor> const&)
@@ -1902,7 +2172,9 @@ void WorldBotSpawner::DrivePending(uint32 now_ms, std::vector<Anchor> const&)
                 ++n_abandoned_;
                 continue;
             }
-            if (!bot->IsInCombat() && bot->IsAlive() && PlaceNear(bot, anchor))
+            bool const squad_member = std::any_of(squads_.begin(), squads_.end(), [guid_low](Squad const& q)
+                { return std::find(q.members.begin(), q.members.end(), guid_low) != q.members.end(); });
+            if (!bot->IsInCombat() && bot->IsAlive() && PlaceNear(bot, anchor, squad_member))
             {
                 // The teleport lands after this call, so the bot's own position and zone are still where it logged in: the line names the
                 // destination (and the anchor's zone), and "was" is the position it came from.

@@ -26,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace Playerbot::V2::Squads
 {
@@ -36,6 +37,42 @@ struct Link
     float x = 0.f, y = 0.f, z = 0.f;
     bool attack = false;        // this minute's mood: fall on him (true) or only mock him
     std::uint8_t slot = 0;      // place around the target (0..)
+    bool raid = false;          // a town raid (공격대): x/y/z is the town, no target player; fight anything hostile there
+};
+
+// A town under a raid: the free world bots of the defending side near it go to help (idle:town_defense).
+struct Defense
+{
+    std::uint32_t map = 0;
+    float x = 0.f, y = 0.f, z = 0.f;
+    bool alliance = true;       // the side that defends
+    float radius = 800.f;       // bots this close come
+    std::uint8_t min_level = 1;
+};
+
+class DefenseBoard
+{
+public:
+    static DefenseBoard& Get()
+    {
+        static DefenseBoard b;
+        return b;
+    }
+    void Publish(std::vector<Defense> d)
+    {
+        auto next = std::make_shared<std::vector<Defense> const>(std::move(d));
+        std::lock_guard<std::mutex> g(mtx_);
+        cur_ = std::move(next);
+    }
+    std::shared_ptr<std::vector<Defense> const> Current() const
+    {
+        std::lock_guard<std::mutex> g(mtx_);
+        return cur_;
+    }
+
+private:
+    mutable std::mutex mtx_;
+    std::shared_ptr<std::vector<Defense> const> cur_ = std::make_shared<std::vector<Defense> const>();
 };
 
 class Board
