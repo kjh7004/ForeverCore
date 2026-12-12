@@ -1,0 +1,39 @@
+# 개인 서버 커스텀 작업 정리 (kjh7004/ForeverCore, 브랜치 forever-bots)
+
+새 대화에서 이어서 할 때 이 문서를 먼저 읽으세요.
+
+## 환경
+- 서버팩: `C:\WoW-Forever-Bots-0.1.41.2` (Karrz WoW Forever Bots 리팩, TrinityCore 포크 + PlayerbotV2)
+- 클라이언트 복사본: `C:\WoWForever-Client` (koKR, 빌드 1.60.1.71346, 서버팩은 71309까지 공식 지원 → `config\untested-builds.txt`로 허용)
+- 애드온 폴더: `C:\WoWForever-Client\_forever_\Interface\AddOns`
+- 서버 설정: `server\worldserver.conf.d\` (사용자 파일은 `zz-9-local.conf`, 설명 한글화됨. 원본은 `*.conf.english`)
+- 빌드: GitHub Actions `Windows x64` (이 저장소). 결과 Artifact `TrinityCoreMasterWin64VS2022` 의 `worldserver.exe` 를 서버팩 `server\` 에 교체
+- 이 클라이언트는 애드온의 COMBAT_LOG_EVENT_UNFILTERED 등록을 막음(forbidden). 전투 정보는 서버가 애드온 메시지로 보내야 함
+- C_Timer 가 없을 수 있음. 한글 입력이 안 될 수 있어 슬래시 명령은 영어 별칭도 둘 것
+
+## 만든 것
+1. 강화 (+1~+15): `src/server/scripts/Custom/Refine/custom_refine.cpp`
+   - 강화 NPC 9100000 (`.npc add 9100000` 으로 배치), 강화석 9100001~9100003
+   - 단계 = 아이템 보너스 리스트 61001~61015 (아이템 레벨 상승 + "+N 강화" 표시), 이름 색 61101~61103
+   - 무기 빛 = ITEM_MODIFIER_ENCHANT_ILLUSION_ALL_SPECS
+   - SQL: `sql/custom/hotfixes/2026_12_12_00_hotfixes_custom_refine.sql`, `sql/custom/world/2026_12_12_00_world_custom_refine.sql` (서버팩의 같은 폴더에 넣으면 시작할 때 적용)
+   - 설정: `contrib/refine/zz-refine.conf` → `worldserver.conf.d` (확률, 실패 규칙, 비용, 색 단계, 빛, 드랍률, 소리. `.reload config`)
+2. 타격감 HitFeel: 코어 훅 `g_HitFeelHook` (Unit.cpp SendAttackStateUpdate / SendSpellNonMeleeDamageLog)
+   - `src/server/scripts/Custom/HitFeel/custom_hitfeel.cpp`: 자기 자신에게 애드온 귓속말(prefix HITFEEL, "MH/MC/SH/SC/PH/PC") 또는 시스템 줄 "HF~"
+   - 애드온 `contrib/hitfeel/HitFeel` (소리 세트 A~D, `/hitfeel set A`, `/hitfeel test`, `/hitfeel debug`, `/hitfeel sfx 20`)
+   - 설정 `contrib/hitfeel/zz-hitfeel.conf`
+3. ForeverBots 애드온 한글 번역 `Locale_koKR.lua` (592개, toc에 등록) — 서버팩 업데이트 때 빠질 수 있음
+
+## 다음 할 일: 랜덤 옵션 (사용자가 정한 내용)
+- 희귀 이상 장비가 월드 드랍될 때 확률로 +1~+10 강화된 채로 나옴 (확률, 단계별 비중 설정 가능)
+- 무기: 적중 시 발동 마법 랜덤, 방어구: 착용 효과 랜덤
+- 보통 1개, 드물게 2개. 등급 일반/희귀/전설 (전설 예: 우레폭풍 발동 마법, 아주 드묾)
+- 무기 종류별로 다른 효과 목록 (지팡이는 주문형, 양손은 기절/방어도 감소 등)
+- 강화 NPC에서 골드로 효과 다시 뽑기
+- 구현 방향: 효과 = SpellItemEnchantment (기존 것 또는 hotfix 로 새로 만든 COMBAT_SPELL/EQUIP_SPELL/STAT 마법부여),
+  붙이는 칸 = PROP_ENCHANTMENT_SLOT_0/1 (빛과 PERM 마법부여는 그대로), 붙이는 시점 = PlayerScript::OnLootItem (봇 제외)
+- 데이터: `server\data\dbc\koKR\*.db2` (WDC5). 무기의 "적중 시" 마법은 ItemEffect(TriggerType 2) + ItemXItemEffect 에서 찾기
+
+## 빌드 이력
+- 832dcad: 강화 (컴파일 성공, DLL 복사 단계 실패로 Artifact 없음)
+- c60c2d3: 강화 + 타격감, DLL 복사 단계 continue-on-error
