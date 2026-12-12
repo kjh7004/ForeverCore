@@ -386,6 +386,12 @@ namespace Refine
         return item && IsRefinable(item) ? item : nullptr;
     }
 
+    // A menu label from worldserver.conf.d/zz-refine.conf (Refine.Text.<key>), so the words change with ".reload config".
+    std::string Text(char const* key, char const* def)
+    {
+        return sConfigMgr->GetStringDefault(std::string("Refine.Text.") + key, def, true);
+    }
+
     std::string MoneyText(uint64 copper)
     {
         std::string text;
@@ -546,13 +552,13 @@ struct npc_refine_master : public ScriptedAI
             AddGossipItemFor(player, GossipOptionNpc::None, "|cffff2020강화할 수 있는 장비가 없습니다.|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
             AddGossipItemFor(player, GossipOptionNpc::None, "희귀(파란색) 이상 무기·방어구를 착용하거나 가방에 넣어 오세요.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
         }
-        AddGossipItemFor(player, GossipOptionNpc::None, "강화 규칙 보기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_RULES);
+        AddGossipItemFor(player, GossipOptionNpc::None, Text("Rules", "강화 규칙 보기"), GOSSIP_SENDER_MAIN, GOSSIP_ACTION_RULES);
         if (Bounty::IsEnabled())
-            AddGossipItemFor(player, GossipOptionNpc::None, "|cffffd100현상금 보기|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BOUNTY);
+            AddGossipItemFor(player, GossipOptionNpc::None, "|cffffd100" + Text("Bounty", "현상금 보기") + "|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BOUNTY);
         if (Codex::IsEnabled())
-            AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ccff도감 보기|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_CODEX);
+            AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ccff" + Text("Codex", "도감 보기") + "|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_CODEX);
         if (s.CombineEnabled)
-            AddGossipItemFor(player, GossipOptionNpc::None, "강화석 합성", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_COMBINE);
+            AddGossipItemFor(player, GossipOptionNpc::None, Text("Combine", "강화석 합성"), GOSSIP_SENDER_MAIN, GOSSIP_ACTION_COMBINE);
         SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
     }
 
@@ -562,7 +568,7 @@ struct npc_refine_master : public ScriptedAI
         AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ccff[도감]|r 채울수록 모든 능력치가 오릅니다", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_CODEX);
         for (std::string const& line : Codex::GetLines(player))
             AddGossipItemFor(player, GossipOptionNpc::None, line, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_CODEX);
-        AddGossipItemFor(player, GossipOptionNpc::None, "돌아가기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
+        AddGossipItemFor(player, GossipOptionNpc::None, Text("Back", "돌아가기"), GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
         SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
     }
 
@@ -572,7 +578,7 @@ struct npc_refine_master : public ScriptedAI
         AddGossipItemFor(player, GossipOptionNpc::None, "|cffffd100[현상금]|r 몬스터 종류별 사냥 의뢰", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BOUNTY);
         for (std::string const& line : Bounty::GetLines(player))
             AddGossipItemFor(player, GossipOptionNpc::None, line, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BOUNTY);
-        AddGossipItemFor(player, GossipOptionNpc::None, "돌아가기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
+        AddGossipItemFor(player, GossipOptionNpc::None, Text("Back", "돌아가기"), GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
         SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
     }
 
@@ -609,25 +615,25 @@ struct npc_refine_master : public ScriptedAI
             }
 
             std::string popup = GetItemName(player, item) + " 을(를) +" + std::to_string(target) + " 으로 강화할까요?";
-            AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ff00강화한다|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_REFINE + pos, popup, cost, false);
+            AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ff00" + Text("Refine", "강화한다") + "|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_REFINE + pos, popup, cost, false);
         }
 
         if (Affix::IsEnabled() && Affix::CanHaveAffixes(item))
         {
             std::vector<std::string> affixes = Affix::GetAffixNames(item);
             if (affixes.empty())
-                AddGossipItemFor(player, GossipOptionNpc::None, "랜덤 옵션: 없음", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + pos);
+                AddGossipItemFor(player, GossipOptionNpc::None, Text("Affix", "발동 효과") + ": 없음", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + pos);
             for (std::string const& affix : affixes)
-                AddGossipItemFor(player, GossipOptionNpc::None, "랜덤 옵션: |cff1eff00" + affix + "|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + pos);
+                AddGossipItemFor(player, GossipOptionNpc::None, Text("Affix", "발동 효과") + ": |cff1eff00" + affix + "|r", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_SELECT + pos);
             if (Affix::IsRerollEnabled())
             {
                 uint64 rerollCost = Affix::GetRerollCost(item);
-                std::string popup = GetItemName(player, item) + " 의 랜덤 옵션을 다시 뽑을까요? 지금 옵션은 사라집니다.";
-                AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ccff랜덤 옵션 다시 뽑기|r (" + MoneyText(rerollCost) + ")",
+                std::string popup = GetItemName(player, item) + " 의 " + Text("Affix", "발동 효과") + "을(를) 바꿀까요? 지금 것은 사라집니다.";
+                AddGossipItemFor(player, GossipOptionNpc::None, "|cff00ccff" + Text("Reroll", "발동 효과 변경") + "|r (" + MoneyText(rerollCost) + ")",
                     GOSSIP_SENDER_MAIN, GOSSIP_ACTION_REROLL + pos, popup, rerollCost, false);
             }
         }
-        AddGossipItemFor(player, GossipOptionNpc::None, "돌아가기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
+        AddGossipItemFor(player, GossipOptionNpc::None, Text("Back", "돌아가기"), GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
         SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
     }
 
@@ -655,7 +661,7 @@ struct npc_refine_master : public ScriptedAI
                 + " (+" + std::to_string(s.FailSafeLevel) + "까지는 안전)|r");
         line("이름 색: +" + std::to_string(s.EpicFrom) + " 보라, +" + std::to_string(s.LegendaryFrom) + " 주황, +"
             + std::to_string(s.ArtifactFrom) + " 금색");
-        AddGossipItemFor(player, GossipOptionNpc::None, "돌아가기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
+        AddGossipItemFor(player, GossipOptionNpc::None, Text("Back", "돌아가기"), GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
         SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
     }
 
@@ -682,7 +688,7 @@ struct npc_refine_master : public ScriptedAI
         AddGossipItemFor(player, GossipOptionNpc::None, "상급 강화석 " + std::to_string(s.CombineCount) + "개 -> 신비한 강화석 1개 (가진 상급 "
             + std::to_string(player->GetItemCount(ITEM_STONE_MID)) + "개)", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_COMBINE_MID);
         AddGossipItemFor(player, GossipOptionNpc::None, "강화석을 오른쪽 클릭하고 같은 강화석을 클릭해도 합성됩니다", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_COMBINE);
-        AddGossipItemFor(player, GossipOptionNpc::None, "돌아가기", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
+        AddGossipItemFor(player, GossipOptionNpc::None, Text("Back", "돌아가기"), GOSSIP_SENDER_MAIN, GOSSIP_ACTION_BACK);
         SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, me->GetGUID());
     }
 

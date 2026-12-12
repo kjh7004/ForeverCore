@@ -124,3 +124,6 @@
 - 클라이언트 무기 빛(ItemVisual)은 23종. 마법부여→빛 대응표는 contrib/affix/enchants.tsv의 visual 열.
 - 봇 랜덤 옵션: Affix.Bot.ChancePct(10), Affix.Bot.RefineChancePct(3). 봇에게는 메시지 없음. 빌드 필요.
 - 도감 애드온 contrib/codex/ForeverCodex (/도감, 키 설정 > 애드온). 서버 custom_codex.cpp가 prefix FCODEX로 데이터 전송(접속 6초 뒤, "SYNC" 요청, 처치·등록 때). 빌드 필요.
+- 강화 NPC 메뉴 글자는 zz-refine.conf의 Refine.Text.* 에서 읽음(빌드 없이 .reload config). "랜덤 옵션 다시 뽑기" → "발동 효과 변경". 빌드 필요.
+- 월드 봇 GlobalFill: 레벨을 고르게 퍼뜨리도록 WorldBotSpawner FinishSpawn에서 슬롯 레벨 ±5 안의 풀 봇을 우선(없으면 새로 만들고, 풀이 꽉 차면 가장 가까운 레벨). 빌드 필요.
+- 사용자 PC zz-9-local.conf: GlobalFill = 1, Bots.ActiveCap = 2000, World.MinLevel 10 / MaxLevel 60.

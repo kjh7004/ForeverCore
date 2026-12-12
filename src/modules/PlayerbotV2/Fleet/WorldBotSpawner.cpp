@@ -3783,7 +3783,7 @@ void WorldBotSpawner::DriveGlobalSpawn(uint32 now_ms, std::vector<Anchor> const&
 void WorldBotSpawner::FinishSpawn(Anchor const& a, std::vector<bool> const& slots, std::vector<uint8> const& slot_levels,
                                   QueryResult res, bool global)
 {
-    struct Row { uint64 guid; bool alliance; bool used; bool in_hub; };
+    struct Row { uint64 guid; bool alliance; bool used; bool in_hub; uint8 level; };
     // Around a player in a start zone (Deathknell, Northshire...) the low-level residents are the races that start there.
     bool const start_zone = !global && ::Playerbot::V2::World::IsStartZone(a.zone);
     std::vector<Row> rows;
@@ -3813,7 +3813,7 @@ void WorldBotSpawner::FinishSpawn(Anchor const& a, std::vector<bool> const& slot
                 in_hub = hub && hub->mapId == f[3].GetUInt32();
             }
             if (start_zone && !::Playerbot::V2::World::RaceFitsStartZone(f[2].GetUInt8(), f[1].GetUInt8(), a.zone)) continue;
-            rows.push_back({ guid, IsAllianceRace(f[2].GetUInt8()), false, in_hub });
+            rows.push_back({ guid, IsAllianceRace(f[2].GetUInt8()), false, in_hub, f[1].GetUInt8() });
         } while (res->NextRow());
     }
 
@@ -3830,10 +3830,17 @@ void WorldBotSpawner::FinishSpawn(Anchor const& a, std::vector<bool> const& slot
         if (zone_race != 0)
             alliance = IsAllianceRace(zone_race);
         bool done = false;
+        // World-wide filler: the pool row nearest the slot's (uniformly rolled) level goes first, so the filler spreads over
+        // all levels instead of copying the pool's mix (a pool that has levelled up filled the world with level 50+ bots).
+        if (global)
+            std::stable_sort(rows.begin(), rows.end(), [lvl = int(slot_levels[i])](Row const& x, Row const& y)
+                { return std::abs(int(x.level) - lvl) < std::abs(int(y.level) - lvl); });
         for (int pass = 0; pass < 2 && !done; ++pass)    // pass 0: rows saved in a hub, pass 1: any row
             for (Row& r : rows)
             {
                 if (r.used || r.alliance != alliance || (pass == 0 && !r.in_hub)) continue;
+                // a filler row far from the wanted level is no match: a new bot of that level is made instead (below)
+                if (global && std::abs(int(r.level) - int(slot_levels[i])) > 5) continue;
                 r.used = true;
                 auto lr = Services::SessionMgr().LoginBot(ObjectGuid::Create<HighGuid::Player>(r.guid));
                 if (lr.ok)
@@ -3864,6 +3871,21 @@ void WorldBotSpawner::FinishSpawn(Anchor const& a, std::vector<bool> const& slot
         if (slot == PoolSlot::None)
         {
             ++n_pool_full_;
+            // filler with a full pool: the nearest-level pool bot after all, rather than an empty slot
+            if (global)
+                for (Row& r : rows)
+                {
+                    if (r.used || r.alliance != alliance) continue;
+                    r.used = true;
+                    auto lr = Services::SessionMgr().LoginBot(ObjectGuid::Create<HighGuid::Player>(r.guid));
+                    if (lr.ok)
+                    {
+                        pending_[r.guid] = Pending{ a.guid, now, global };
+                        ++n_logged_in_;
+                        break;
+                    }
+                    ++n_login_failed_;
+                }
             continue;
         }
         if (uint64 const guid = owner_.SpawnAmbientBot(slot_levels[i], alliance, race))
