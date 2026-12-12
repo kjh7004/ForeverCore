@@ -45,3 +45,18 @@
 - `contrib/affix/item_spells.tsv`: 무기·방어구의 아이템 마법 (trigger 2 = 적중 시, 고유 마법 45종), `enchants.tsv`: 마법부여 2221개 (발동형 63개, 스탯형 45개)
 - `contrib/affix/affix_pool.tsv`: 고른 후보 목록 (무기 종류·등급별). 서버에서 발동 확률은 enchant EffectPointsMin(%) 를 그대로 씀 (Player.cpp CastItemCombatSpell)
 - 이름 문자열의 $k1 같은 토큰은 클라이언트가 바꾸므로, 새 마법부여 이름은 숫자를 직접 적을 것 ("힘 +12")
+
+## 빌드 (2026-12-12 오전)
+- c60c2d3 빌드는 OpenSSL 4 로 링크돼서 서버팩(OpenSSL 3 DLL)에서 안 켜짐 → 91a536c 에서 3.x 고정
+- 9152ab7: 강화 + 타격감 + 연속 처치 콤보 + 황금 몬스터. 이 빌드의 worldserver.exe (+ openssl_ed25519.dll) 를 쓸 것
+- 교체 방법: 다운로드 폴더의 TrinityCoreMasterWin64VS2022.zip 에서 worldserver.exe, openssl_ed25519.dll 을 꺼내 server 폴더에 (원래 파일은 백업)
+- 설정 파일은 이미 server\worldserver.conf.d 에 있음: zz-refine.conf, zz-hitfeel.conf, zz-combo.conf, zz-golden.conf
+- 주의: 런처는 zz-9-local.conf 를 한글을 못 읽는 방식으로 다시 써서 한글이 깨짐. zz-9 에는 한글을 넣지 말 것 (한글 설명은 zz-9-local-KOREAN-GUIDE.txt)
+- PvP 서버로 바꿈: bnetserver.conf Realm.CfgContentSetID = 136, realmlist contentSetId 136 (Set-PvP.cmd), zz-9 GameType = 1
+
+## 사용자가 원하는 다음 시스템 (전부, 설정 파일로 조절 가능하게)
+1. 랜덤 옵션 (위 계획) + 월드 드랍 강화 +1~+10 + NPC 골드 재설정
+2. 일일 현상금: 매일 정해진 몹 사냥 의뢰, 보상
+3. 봇 동료 성장: 함께 싸운 봇이 경험을 쌓아 강해짐
+4. 보물 상자: 필드에 가끔 생기는 상자, 랜덤 보상
+5. 그 밖에 재미있는 시스템 더 제안해서 넣기
