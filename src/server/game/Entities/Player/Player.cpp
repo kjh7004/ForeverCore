@@ -23999,9 +23999,18 @@ void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
     // only if current pet in slot
     pet->SavePetToDB(mode);
 
-    PetStable::PetInfo const* currentPet = m_petStable->GetCurrentPet();
-    ASSERT(currentPet && currentPet->PetNumber == pet->GetCharmInfo()->GetPetNumber());
-    if (mode == PET_SAVE_NOT_IN_SLOT)
+    // A pet whose stable entry went out of step (seen with bots: a hunter dies, is revived and calls its pet in the same moment) used to
+    // stop the whole server here (ASSERT). Now the stable bookkeeping is skipped for it and the pet is still removed.
+    PetStable::PetInfo const* currentPet = m_petStable ? m_petStable->GetCurrentPet() : nullptr;
+    bool const stableInStep = currentPet && pet->GetCharmInfo() && currentPet->PetNumber == pet->GetCharmInfo()->GetPetNumber();
+    if (!stableInStep)
+        TC_LOG_ERROR("entities.pet", "Player::RemovePet: {} removes pet {} that is not its current stable pet ({}): stable left as is",
+            GetName(), pet->GetCharmInfo() ? pet->GetCharmInfo()->GetPetNumber() : 0, currentPet ? currentPet->PetNumber : 0);
+    if (!stableInStep)
+    {
+        // nothing to keep in step
+    }
+    else if (mode == PET_SAVE_NOT_IN_SLOT)
         m_petStable->CurrentPetIndex.reset();
     else if (mode == PET_SAVE_AS_DELETED)
     {
