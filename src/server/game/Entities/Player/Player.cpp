@@ -12688,7 +12688,8 @@ InventoryResult Player::CanRollNeedForItem(ItemTemplate const* proto, Map const*
     if (proto->GetClass() == ITEM_CLASS_ARMOR && proto->GetInventoryType() != INVTYPE_CLOAK)
     {
         ChrClassesEntry const* classesEntry = sChrClassesStore.AssertEntry(GetClass());
-        if (!(classesEntry->ArmorTypeMask & 1 << proto->GetSubClass()))
+        // an armor kind outside the class's own is fine with its proficiency (scripts/Custom/Proficiency gives extra ones)
+        if (!(classesEntry->ArmorTypeMask & 1 << proto->GetSubClass()) && !(GetArmorProficiency() & (1 << proto->GetSubClass())))
             return EQUIP_ERR_CLIENT_LOCKED_OUT;
     }
 
