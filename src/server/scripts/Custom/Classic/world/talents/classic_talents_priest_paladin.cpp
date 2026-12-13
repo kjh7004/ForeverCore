@@ -1322,7 +1322,15 @@ class classic_spell_pal_sanctified_judgement : public SpellScript
             if (!GetClassicSealJudgement(auraId) || aurApp->GetBase()->GetCasterGUID() != caster->GetGUID())
                 continue;
 
-            int32 mana = CalculatePct(GetClassicBaseManaCost(aurApp->GetBase()->GetSpellInfo(), caster), pct->GetAmount());
+            // WoW Forever hotfix of 3 December 2026: it "restored more Mana than intended when talented into Benediction". The return
+            // is a share of the seal's cost as the paladin pays it, so the cost mods (Benediction) apply first. From Everlake core
+            // 6b9dfa4c (GPL), with thanks.
+            SpellInfo const* sealInfo = aurApp->GetBase()->GetSpellInfo();
+            int32 sealCost = GetClassicBaseManaCost(sealInfo, caster);
+            if (Player* modOwner = caster->GetSpellModOwner())
+                modOwner->ApplySpellMod(sealInfo, SpellModOp::PowerCost0, sealCost);
+
+            int32 mana = CalculatePct(sealCost, pct->GetAmount());
             if (mana > 0)
                 caster->CastSpell(caster, SPELL_PAL_SANCTIFIED_JUDGEMENT_ENERGIZE, CastSpellExtraArgs(TRIGGERED_FULL_MASK)
                     .SetTriggeringSpell(GetSpell()).AddSpellBP0(mana));

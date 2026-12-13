@@ -29,7 +29,7 @@ namespace
 enum ClassicNoxxion
 {
     SPELL_NOXXION_TOXICVOLLEY   = 21687,
-    SPELL_NOXXION_UPPERCUT      = 22916,
+    SPELL_NOXXION_UPPERCUT      = 10966, // live Forever Uppercut id (EG Link combat logs, 3 kills); 22916 never shows there
 
     NPC_NOXXION_SPAWN           = 13456,    // Noxxion's Spawns
 

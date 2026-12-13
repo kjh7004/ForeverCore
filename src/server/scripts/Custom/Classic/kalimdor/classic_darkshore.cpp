@@ -1231,8 +1231,9 @@ struct classic_npc_murkdeep : public ScriptedAI
 
         if (_sunderTimer <= diff)
         {
-            Aura* sunder = me->GetVictim()->GetAura(SPELL_MURKDEEP_SUNDER_ARMOR);
-            if (!sunder || sunder->GetStackAmount() < 5)
+            Unit* victim = me->GetVictim();
+            Aura* sunder = victim ? victim->GetAura(SPELL_MURKDEEP_SUNDER_ARMOR) : nullptr;
+            if (victim && (!sunder || sunder->GetStackAmount() < 5))
             {
                 if (DoCastVictim(SPELL_MURKDEEP_SUNDER_ARMOR) == SPELL_CAST_OK)
                     _sunderTimer = urand(5000, 9000);

@@ -122,7 +122,7 @@ redistributing. Source files of the module do not carry per-file headers; this n
   keep their keys with no `[section]` header or with several (`ConfigMgr::LoadAdditionalFile` and its test, Everlake db11c6d9 and
   03481268).
 - Weapon chance-on-hit rates in `sql/custom/world/2026_11_06_41_world_classic_weapon_proc_every_hit.sql` and
-  `2026_11_16_80_world_forever_item_proc_ppm_measured.sql`: from [wowsims/forever](https://github.com/wowsims/forever)
+  `2026_11_16_80_world_forever_item_proc_ppm_measured.sql` and `2026_12_12_80_world_forever_raid_weapon_proc_rates.sql`: from [wowsims/forever](https://github.com/wowsims/forever)
   (`tools/database/overrides/weapon_procs.go`), MIT licence, copyright the wowsims contributors. Only the rates were taken.
 - Forever Combat Nameplates (`src/modules/PlayerbotV2/Addon/ForeverCombatNameplates` and the combat nameplate filter in `Player.cpp`,
   `ChatHandler.cpp`, `WorldSession.cpp` and `ViewerDependentValues.h`): contributed with permission to use it as this project's own
@@ -134,6 +134,10 @@ redistributing. Source files of the module do not carry per-file headers; this n
   [Efficient Games](https://efficient.games) (https://github.com/JIVESCORP/eg-link-output-wowf), licensed under
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), picked and converted to our tables. Quest givers, turn-ins, classes
   and previous quests in `_71_` also from [NorgannonDB](https://github.com/zmarotrix/NorgannonDB) by zmarotrix (GPL-3.0).
+- Raid boss creature ids and boss loot lists for Hyjal Summit and The Barrow Deeps in
+  `sql/custom/world/2026_12_10_96_world_forever_early_raids_loot_forever_db.sql` and `2026_12_10_97_world_forever_early_raids_live_boss_ids.sql`:
+  Data from [ForeverDB.net](https://github.com/foreverfraddons/forever-db) (forever-db, GPL-3.0), facts only (which creature id
+  drops which item ids). Changed: no code or text copied; matched against our own boss lists and written as our own rows.
 
 ## Licence of Karrz's own work
 

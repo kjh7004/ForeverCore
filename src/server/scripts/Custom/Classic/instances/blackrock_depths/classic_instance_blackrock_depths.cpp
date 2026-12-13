@@ -101,6 +101,7 @@ enum ClassicBlackrockDepthsEncounterBosses : uint32
     CBRD_ENC_MAGMUS = 18,
     CBRD_ENC_MOIRA = 19,
     CBRD_ENC_THAURISSAN = 20,
+    CBRD_ENC_THELDREN = 21,
     CBRD_ENC_MAX
 };
 
@@ -138,7 +139,17 @@ constexpr ClassicDungeonBossEntry ClassicBlackrockDepthsEncounterBossEntries[] =
     { CBRD_ENC_SEVEN, 9040 }, // Dope'rel
     { CBRD_ENC_MAGMUS, 9938 }, // Magmus
     { CBRD_ENC_MOIRA, 8929 }, // Princess Moira Bronzebeard
-    { CBRD_ENC_THAURISSAN, 9019 } // Emperor Dagran Thaurissan
+    { CBRD_ENC_THAURISSAN, 9019 }, // Emperor Dagran Thaurissan
+    // The Challenge (Dungeon Set 2, client 71346): Theldren and whichever of his gladiators the banner brings
+    { CBRD_ENC_THELDREN, 16059 }, // Theldren
+    { CBRD_ENC_THELDREN, 16049 }, // Lefty
+    { CBRD_ENC_THELDREN, 16050 }, // Rotfang
+    { CBRD_ENC_THELDREN, 16051 }, // Snokh Blackspine
+    { CBRD_ENC_THELDREN, 16052 }, // Malgen Longspear
+    { CBRD_ENC_THELDREN, 16053 }, // Korv
+    { CBRD_ENC_THELDREN, 16054 }, // Rezznik
+    { CBRD_ENC_THELDREN, 16055 }, // Va'jashni
+    { CBRD_ENC_THELDREN, 16058 } // Volida
 };
 }
 
@@ -175,7 +186,8 @@ public:
                 { CBRD_ENC_SEVEN, {{ 243 }} },
                 { CBRD_ENC_MAGMUS, {{ 244 }} },
                 { CBRD_ENC_MOIRA, {{ 2789 }} },
-                { CBRD_ENC_THAURISSAN, {{ 2790 }} }
+                { CBRD_ENC_THAURISSAN, {{ 2790 }} },
+                { CBRD_ENC_THELDREN, {{ 3758 }} }
             };
             LoadDungeonEncounterData(encounters);
 

@@ -35,6 +35,7 @@
 #include "Item.h"
 #include "ItemTemplate.h"
 #include "Map.h"
+#include "MapManager.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PhasingHandler.h"
@@ -1173,6 +1174,85 @@ class classic_spell_legacy_boss_celebration_buff : public AuraScript
     {
         AfterEffectRemove += AuraEffectRemoveFn(classic_spell_legacy_boss_celebration_buff::AfterRemove, EFFECT_FIRST_FOUND, SPELL_AURA_ANY,
             AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 16609 Warchief's Blessing, 460939 Might of Stormwind, 22888 Rallying Cry of the Dragonslayer. WoW Forever hotfix of 9 December 2026:
+// "now affect players in all capital cities (Orgrimmar, Undercity, Thunder Bluff, Stormwind, Ironforge, and Darnassus)" and "Warchief's
+// Blessing and Might of Stormwind no longer affect players in Durotar, The Barrens, Elwynn Forest, Westfall, or Redridge Mountains".
+// The client spells hit every ally of the caster within 50000 yards (the whole continent). Now a cast from inside a capital buffs the
+// caster's allies in the capitals of its own continent and, through the other continent's map thread, those in the capitals there; a
+// cast from anywhere else (the heralds at the Crossroads and Razor Hill, the Stormwind Criers in Goldshire, Lakeshire, Sentinel Hill)
+// buffs nobody.
+class classic_spell_capital_world_buff : public SpellScript
+{
+    static bool IsCapitalZone(uint32 zoneId)
+    {
+        switch (zoneId)
+        {
+            case 1637:  // Orgrimmar
+            case 1497:  // Undercity
+            case 1638:  // Thunder Bluff
+            case 1519:  // Stormwind City
+            case 1537:  // Ironforge
+            case 1657:  // Darnassus
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        if (!IsCapitalZone(GetCaster()->GetZoneId()))
+        {
+            targets.clear();
+            return;
+        }
+
+        targets.remove_if([](WorldObject const* target) { return !target->IsPlayer() || !IsCapitalZone(target->GetZoneId()); });
+    }
+
+    void BuffOtherContinent()
+    {
+        // only the announcer's cast (Thrall, Mattingly, Saurfang, Afrasiabi...), not the Rallying Call traps (179557, 179560) that
+        // recast it on everyone walking by while they stand
+        WorldObject const* caster = GetCaster();
+        if (!caster->IsCreature() || !IsCapitalZone(caster->GetZoneId()))
+            return;
+
+        uint32 otherMapId;
+        switch (caster->GetMapId())
+        {
+            case 0: otherMapId = 1; break;
+            case 1: otherMapId = 0; break;
+            default: return;
+        }
+
+        Map* otherMap = sMapMgr->FindMap(otherMapId, 0);
+        FactionTemplateEntry const* casterFaction = caster->GetFactionTemplateEntry();
+        if (!otherMap || !casterFaction)
+            return;
+
+        // runs on the other map's own thread (Map::DelayedUpdate)
+        otherMap->AddFarSpellCallback([spellId = GetSpellInfo()->Id, casterFaction](Map* map)
+        {
+            map->DoOnPlayers([&](Player* player)
+            {
+                if (!player->IsAlive() || !IsCapitalZone(player->GetZoneId()))
+                    return;
+                FactionTemplateEntry const* playerFaction = player->GetFactionTemplateEntry();
+                if (!playerFaction || !casterFaction->IsFriendlyTo(playerFaction))
+                    return;
+                player->AddAura(spellId, player);
+            });
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(classic_spell_capital_world_buff::FilterTargets, EFFECT_ALL, TARGET_UNIT_SRC_AREA_ALLY);
+        AfterCast += SpellCastFn(classic_spell_capital_world_buff::BuffOtherContinent);
     }
 };
 
@@ -2444,6 +2524,12 @@ class classic_spell_undead_touch_of_the_grave : public AuraScript
         if (!target || target == GetTarget() || !target->IsAlive() || !GetTarget()->IsValidAttackTarget(target))
             return false;
 
+        // "Your spells and attacks": a spell the client marks "not an attack" (Distract, Pick Pocket) is neither, so it drains nothing; the
+        // drain put a Distracted or pickpocketed mob in combat with the hidden rogue (Discord 12-07, dmnyks)
+        if (SpellInfo const* spellInfo = eventInfo.GetSpellInfo())
+            if (spellInfo->HasAttribute(SPELL_ATTR6_NOT_AN_ATTACK))
+                return false;
+
         // Blizzard, hotfix of 1 December 2026: no longer activates on targets affected by breakable crowd control or roots (Frost Nova)
         return !target->HasRootAura() && !target->HasBreakableByDamageCrowdControlAura();
     }
@@ -3010,6 +3096,42 @@ class classic_spell_item_claymore_of_two_moons : public AuraScript
     }
 };
 
+// 1239173 - Permanent Feign Death (the Forever corpses on Zephras Isle: Tower Watchman, Al'Aketh Attacker, Slain Fledgling)
+// Its only effect is a stun aura, so nothing laid the creature down: it stood stunned. Like 29266 and 96733, it now shows the
+// creature as dead (fake dead + feign death flags), keeps it out of fights and passive while the aura is up.
+class classic_spell_gen_permanent_feign_death_stun : public AuraScript
+{
+    void HandleEffectApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/) const
+    {
+        Unit* target = GetTarget();
+        target->SetUnitFlag3(UNIT_FLAG3_FAKE_DEAD);
+        target->SetUnitFlag2(UNIT_FLAG2_FEIGN_DEATH);
+        target->SetUnitFlag(UNIT_FLAG_PREVENT_EMOTES_FROM_CHAT_TEXT);
+        target->SetImmuneToAll(true);
+
+        if (Creature* creature = target->ToCreature())
+            creature->SetReactState(REACT_PASSIVE);
+    }
+
+    void HandleEffectRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/) const
+    {
+        Unit* target = GetTarget();
+        target->RemoveUnitFlag3(UNIT_FLAG3_FAKE_DEAD);
+        target->RemoveUnitFlag2(UNIT_FLAG2_FEIGN_DEATH);
+        target->RemoveUnitFlag(UNIT_FLAG_PREVENT_EMOTES_FROM_CHAT_TEXT);
+        target->SetImmuneToAll(false);
+
+        if (Creature* creature = target->ToCreature())
+            creature->InitializeReactState();
+    }
+
+    void Register() override
+    {
+        OnEffectApply += AuraEffectApplyFn(classic_spell_gen_permanent_feign_death_stun::HandleEffectApply, EFFECT_0, SPELL_AURA_MOD_STUN, AURA_EFFECT_HANDLE_REAL);
+        OnEffectRemove += AuraEffectRemoveFn(classic_spell_gen_permanent_feign_death_stun::HandleEffectRemove, EFFECT_0, SPELL_AURA_MOD_STUN, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
 void AddSC_classic_spell_scripts()
 {
     RegisterSpellScript(classic_spell_item_restore_mathystral_amulet);
@@ -3054,6 +3176,7 @@ void AddSC_classic_spell_scripts()
     RegisterSpellScript(classic_spell_legacy_second_home);
     RegisterSpellScript(classic_spell_legacy_second_home_location);
     RegisterSpellScript(classic_spell_legacy_boss_celebration_buff);
+    RegisterSpellScript(classic_spell_capital_world_buff);
     RegisterSpellScript(classic_spell_profession_certification);
     RegisterSpellScript(classic_spell_executors_motivator);
     RegisterSpellScriptWithArgs(classic_spell_skyborne_racial_focus, "classic_spell_skyborne_read_ley_line", 2246, 1259691, 1271952, 100, true);
@@ -3088,4 +3211,5 @@ void AddSC_classic_spell_scripts()
     RegisterSpellScript(classic_spell_cleave_melee_reach);
     RegisterSpellScript(classic_spell_quest_testing_the_wells);
     RegisterSpellScript(classic_spell_item_siphon_the_grave);
+    RegisterSpellScript(classic_spell_gen_permanent_feign_death_stun);
 }

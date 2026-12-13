@@ -26,6 +26,7 @@
 #include "GameObject.h"
 #include "GameObjectAI.h"
 #include "GridNotifiersImpl.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "SharedDefines.h"
 #include "Creature.h"
@@ -86,6 +87,17 @@ enum CampfireRest
     SPELL_BOOSTED_STATS_LUTE    = 1230653,  // Enchanted Lute: armor, all stats, all resistances
     SPELL_CAMP_BENEFITS         = 1229741,  // visible summary buff ("Gained the following camp benefits: ...")
     SPELL_FOCUS_CAMPFIRE        = 4
+};
+
+// The Great Outdoors (95998, 96101, 96604-96608) credit, client criteria trees (Criteria/CriteriaTree/ModifierTree DB2):
+// "Sit near the campfire" = complete hidden quest 98289 while the rest aura 1289723 is on (or emote 86, the typed /sit).
+// "Gain the Boosted Rest buff" = ANY of { gain aura 1229451, complete hidden quest 99582 while the rest aura is on }.
+// Neither hidden quest is in any client or server quest table; the server completes them. INFERRED: 98289 when a rest starts
+// (the one moment its aura condition is new), 99582 when a minute of rest at the camp gives Boosted Rest.
+enum CampTutorialQuests
+{
+    QUEST_CAMP_TUTORIAL_SIT         = 98289,
+    QUEST_CAMP_TUTORIAL_BOOSTED     = 99582
 };
 
 static constexpr float CAMPFIRE_RANGE = 15.0f;      // sitting this close to the fire (same as HandleStandStateChangeOpcode)
@@ -321,10 +333,27 @@ class classic_spell_campfire_rest : public AuraScript
 
         if (target->IsSitState())
             target->CastSpell(target, SPELL_CAMPFIRE_REST, true);
+
+        // Boosted Rest lasts an hour (duration index 42). A player who already had it (sat at a camp before taking The Great
+        // Outdoors, or an earlier try) only got it refreshed, and a refresh is no "gain aura": the objective never completed, the
+        // rest just ran out and started again (Discord, Gohaun 2026-12-10, row 654). The client tree's second branch is the
+        // hidden quest 99582 with the rest aura on, so it is completed here, after the next rest has started.
+        if (buffs.contains(SPELL_BOOSTED_REST))
+            if (Player* player = target->ToPlayer())
+                player->UpdateCriteria(CriteriaType::CompleteQuest, QUEST_CAMP_TUTORIAL_BOOSTED);
+    }
+
+    // every rest that starts counts for "Sit near the campfire", also one started again by AfterRemove while the player sits on:
+    // a player who took the quest while already resting got no credit until they stood up and sat down again
+    void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+            player->UpdateCriteria(CriteriaType::CompleteQuest, QUEST_CAMP_TUTORIAL_SIT);
     }
 
     void Register() override
     {
+        AfterEffectApply += AuraEffectApplyFn(classic_spell_campfire_rest::AfterApply, EFFECT_0, SPELL_AURA_ANY, AURA_EFFECT_HANDLE_REAL);
         AfterEffectRemove += AuraEffectRemoveFn(classic_spell_campfire_rest::AfterRemove, EFFECT_0, SPELL_AURA_ANY, AURA_EFFECT_HANDLE_REAL);
     }
 };
@@ -341,6 +370,7 @@ struct CampPlacement
 {
     uint32 SpellId;
     std::array<uint32, 2> Replaces;     // camp feature gameobjects this one may be placed over
+    uint32 ReplacesNpc = 0;             // or the camp feature creature it may be placed over
 };
 
 static constexpr CampPlacement CampPlacements[] =
@@ -380,6 +410,11 @@ static constexpr CampPlacement CampPlacements[] =
     { 1307393, { 612350, 612351 } },    // Spinning Wheel, over a Faction Banner
     { 1307397, { 612275 } },            // Trapper's Workbench, over a Camp Chair
     { 1307396, { 651953 } },            // Toxin Study, over a First Aid Kit
+    // the two features that summon a creature were missing too, so they did not count and did not replace anything (Discord,
+    // Sagiroth 2026-12-10). Client texts (Spell.db2): the Repair Bot "May be placed over a Reagent Bot to replace it", the Seed
+    // Hybridizer "May be placed over an Incense Candle to replace it"; neither says it is outside the fire's limit.
+    { 1307385, { }, NPC_REAGENT_BOT },  // Repair Bot (creature 254695), over a Reagent Bot
+    { 1307387, { 651955 } },            // Seed Hybridizer (creature 260105), over an Incense Candle
 };
 
 static CampPlacement const* FindCampPlacement(uint32 spellId)
@@ -392,8 +427,14 @@ static CampPlacement const* FindCampPlacement(uint32 spellId)
 
 class classic_spell_camp_feature_placement : public SpellScript
 {
-    // the player's feature next to 'fire' that this one is placed over, nullptr if none
-    GameObject* FindReplaced(GameObject* fire) const
+    // a camp feature creature: alive and made by one of the placement spells (not a world NPC of the same entry)
+    static bool IsCampFeatureCreature(Creature const* creature)
+    {
+        return creature->IsAlive() && FindCampPlacement(*creature->m_unitData->CreatedBySpell);
+    }
+
+    // the player's feature next to 'fire' that this one is placed over (a gameobject or a creature), nullptr if none
+    WorldObject* FindReplaced(GameObject* fire) const
     {
         CampPlacement const* placement = FindCampPlacement(GetSpellInfo()->Id);
         if (!placement)
@@ -404,11 +445,34 @@ class classic_spell_camp_feature_placement : public SpellScript
                 if (GameObject* old = fire->FindNearestGameObject(entry, CAMP_FEATURE_RANGE))
                     if (old->GetSpellId())
                         return old;
+        if (placement->ReplacesNpc)
+            if (Creature* old = fire->FindNearestCreature(placement->ReplacesNpc, CAMP_FEATURE_RANGE))
+                if (IsCampFeatureCreature(old))
+                    return old;
         return nullptr;
+    }
+
+    // can the server make this creature: a template with a model it can load (Creature::InitEntry needs creature_model_info for it)
+    static bool CanMakeCreature(uint32 entry)
+    {
+        CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
+        if (!creature || !creature->GetFirstValidModel())
+            return false;
+        for (CreatureModel const& model : creature->Models)
+            if (model.CreatureDisplayID && !sObjectMgr->GetCreatureModelInfo(model.CreatureDisplayID))
+                return false;
+        return true;
     }
 
     SpellCastResult CheckCast()
     {
+        // A feature whose creature the server cannot make summons nothing: Repair Bot 254695 has no template (no capture of it so
+        // far), the Seed Hybridizer's model 142196 is not in our data (dev 2026-12-10: "invalid model 142196 ... can't load"). It would
+        // take the feature it is placed over away and leave nothing (and spend the cast), so it is refused until the data is there.
+        for (SpellEffectInfo const& effect : GetSpellInfo()->GetEffects())
+            if (effect.IsEffect(SPELL_EFFECT_SUMMON) && !CanMakeCreature(uint32(effect.MiscValue)))
+                return SPELL_FAILED_ERROR;
+
         GameObject* fire = FindCampfire(GetCaster());
         if (!fire || !fire->GetSpellId())   // no fire: the spell's own focus check says so; world campfires have no limit
             return SPELL_CAST_OK;
@@ -428,11 +492,11 @@ class classic_spell_camp_feature_placement : public SpellScript
             if (object->isSpawned() && FindCampPlacement(object->GetSpellId()))
                 ++placed;
 
-        // The Reagent Bot placement spell creates a creature.
-        std::list<Creature*> reagentBots;
-        fire->GetCreatureListWithEntryInGrid(reagentBots, NPC_REAGENT_BOT, CAMP_FEATURE_RANGE);
-        for (Creature const* bot : reagentBots)
-            if (bot->IsAlive() && *bot->m_unitData->CreatedBySpell == SPELL_REAGENT_BOT)
+        // The Reagent Bot, Repair Bot and Seed Hybridizer placement spells create a creature.
+        std::list<Creature*> creatures;
+        fire->GetCreatureListWithEntryInGrid(creatures, 0, CAMP_FEATURE_RANGE);
+        for (Creature const* creature : creatures)
+            if (IsCampFeatureCreature(creature))
                 ++placed;
 
         return placed >= limit ? SPELL_FAILED_TOO_MANY_OF_ITEM : SPELL_CAST_OK;
@@ -441,8 +505,13 @@ class classic_spell_camp_feature_placement : public SpellScript
     void RemoveReplaced()
     {
         if (GameObject* fire = FindCampfire(GetCaster()))
-            if (GameObject* old = FindReplaced(fire))
-                old->DespawnOrUnsummon();
+            if (WorldObject* old = FindReplaced(fire))
+            {
+                if (GameObject* go = old->ToGameObject())
+                    go->DespawnOrUnsummon();
+                else if (Creature* creature = old->ToCreature())
+                    creature->DespawnOrUnsummon();
+            }
     }
 
     void Register() override

@@ -197,3 +197,18 @@ TEST_CASE("BotSwim: up for air on the server's breath timer, and up there until 
     REQUIRE_FALSE(BreathGoesUp(240000 - 35000, refilling));
     REQUIRE(BreathGoesUp(24000, refilling));
 }
+
+TEST_CASE("BotSwim: a bot already swimming keeps swimming until the water is clearly shallower", "[botswim]")
+{
+    float const human = 2.03f;
+    // not swimming yet: the plain rule
+    REQUIRE(DeepNeeded(human, 0.0f) == human);
+    REQUIRE_FALSE(IsDeep(10.0f, 10.0f - 1.8f, DeepNeeded(human, 0.0f)));
+    // swimming: 1.8 y of water still counts, 1.3 y does not
+    REQUIRE(IsDeep(10.0f, 10.0f - 1.8f, DeepNeeded(human, kSwimExitMargin)));
+    REQUIRE_FALSE(IsDeep(10.0f, 10.0f - 1.3f, DeepNeeded(human, kSwimExitMargin)));
+    // a small race never keeps swimming in water shallower than where it floats (its swim z would be under the floor)
+    float const small = 1.0f;
+    REQUIRE(DeepNeeded(small, kSwimExitMargin) >= SwimDepth(small));
+    REQUIRE(DeepNeeded(small, kSwimExitMargin) <= small);
+}

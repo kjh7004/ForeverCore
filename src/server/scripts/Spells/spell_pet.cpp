@@ -1680,12 +1680,14 @@ class spell_forever_pet_scaling : public SpellScriptLoader
                 return float(std::max({ fire, shadow, 0 }));
             }
 
-            // +2 Health per owner Stamina — confirmed for hunter pets and warlock demons (Blizzard Nov 2 hotfix)
+            // +2 Health per owner Stamina — confirmed for hunter pets and warlock demons (Blizzard Nov 2 hotfix), raised by 25% on 8 Dec
+            // ("All Pet Health Scaling increased by 25%.", Pet::FOREVER_PET_HEALTH_MOD)
             void CalculateHealth(AuraEffect const* /*aurEff*/, SpellEffectValue& amount, bool& canBeRecalculated)
             {
                 canBeRecalculated = true;
                 if (Player* owner = GetOwnerPlayer())
-                    amount += owner->GetStat(STAT_STAMINA) * sWorld->getFloatConfig(CONFIG_CLASSIC_PET_SCALING_STAM_HEALTH);
+                    amount += owner->GetStat(STAT_STAMINA) * sWorld->getFloatConfig(CONFIG_CLASSIC_PET_SCALING_STAM_HEALTH)
+                        * Pet::FOREVER_PET_HEALTH_MOD;
             }
 
             // hunter: 10% of the higher of melee / ranged attack power (verified)
