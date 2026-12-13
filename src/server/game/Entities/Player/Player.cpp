@@ -12611,7 +12611,9 @@ InventoryResult Player::CanUseItem(Item* pItem, bool not_loading) const
                             break;
                     }
                 }
-                if (!allowEquip && GetSkillValue(itemSkill) == 0)
+                // Not while loading (custom): the extra proficiencies (Custom/Proficiency) are given again at login, after the
+                // inventory; _LoadSkills drops them as forbidden for the class first, so the gear they allow was mailed away at every login.
+                if (!allowEquip && GetSkillValue(itemSkill) == 0 && not_loading)
                     return EQUIP_ERR_PROFICIENCY_NEEDED;
             }
 
