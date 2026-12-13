@@ -203,6 +203,9 @@ private:
     void DrivePending(uint32 now_ms, std::vector<Anchor> const& anchors);
     // Raid squads (Fleet/RaidSquads.h, Playerbot.World.Squad.*): enemy bots that come for a real player on a PvP realm.
     void DriveSquads(uint32 now_ms, std::vector<Anchor> const& anchors);
+    void DriveSendHome(uint32 now_ms);   // a world bot dead in the other side's land is raised at home
+    uint32 send_home_next_ms_ = 0;
+    std::unordered_map<uint64, uint32> dead_in_enemy_land_;   // bot -> when it was first seen dead there
     struct Squad
     {
         ObjectGuid target;

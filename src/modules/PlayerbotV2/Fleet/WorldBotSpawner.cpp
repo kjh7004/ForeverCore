@@ -42,6 +42,7 @@
 #include "WorldFactionMix.h"
 #include "Fleet/WorldPvpConfig.h"
 #include "Fleet/RaidSquads.h"
+#include "Corpse.h"
 #include <shared_mutex>
 #include "Chat.h"
 #include "CustomHooks.h"
@@ -2308,6 +2309,51 @@ void WorldBotSpawner::DriveRaids(uint32 now_ms, std::vector<Anchor> const& ancho
     ::Playerbot::V2::Squads::DefenseBoard::Get().Publish(std::move(defenses));
 }
 
+// The other side's home land (its towns, its home zones): not contested ground, not the bot's own.
+static bool InEnemyLand(Player const* p, uint32 zone)
+{
+    AreaTableEntry const* z = sAreaTableStore.LookupEntry(zone);
+    if (!z)
+        return false;
+    uint32 const own = p->GetTeam() == ALLIANCE ? FACTION_MASK_ALLIANCE : FACTION_MASK_HORDE;
+    uint32 const enemy = own == FACTION_MASK_ALLIANCE ? FACTION_MASK_HORDE : FACTION_MASK_ALLIANCE;
+    return (z->FactionGroupMask & enemy) && !(z->FactionGroupMask & own);
+}
+
+// A world bot that died in the other side's land (guards, a town) does not run back to its corpse there to die again: after a
+// short while it is raised at its home (the spirit healer and the hearthstone a player would use), with resurrection sickness.
+// In game 2026-12-13: an Alliance bot in the Arathi Highlands rose and died to the guards over and over.
+void WorldBotSpawner::DriveSendHome(uint32 now_ms)
+{
+    if (int32(now_ms - send_home_next_ms_) < 0)
+        return;
+    send_home_next_ms_ = now_ms + 5000u;
+    std::unordered_map<uint64, uint32> seen;
+    Services::Registry().for_each([&](BotId id, BotRegistryEntry const&)
+    {
+        Player* p = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(id));
+        if (!p || !p->IsInWorld() || p->IsAlive() || p->IsBeingTeleported()) return;
+        if (!owner_.IsAmbientBot(id, p) || p->GetGroup() || p->InBattleground() || !p->GetMap() || p->GetMap()->IsDungeon()
+            || p->GetMap()->IsBattlegroundOrArena())
+            return;
+        if (::Playerbot::V2::Squads::Board::Get().Has(uint64(id))) return;
+        uint32 zone = p->GetZoneId();
+        if (Corpse* c = p->GetCorpse())
+            zone = c->GetZoneId();
+        if (!InEnemyLand(p, zone)) return;
+        auto const it = dead_in_enemy_land_.find(uint64(id));
+        uint32 const since = it != dead_in_enemy_land_.end() ? it->second : now_ms;
+        seen[uint64(id)] = since;
+        if (getMSTimeDiff(since, now_ms) < 20000u) return;   // the death screen a player looks at first
+        TC_LOG_INFO("playerbot.v2", "[world] {} died in enemy land (zone {}): raised at home (map {})", p->GetName(), zone, p->m_homebind.GetMapId());
+        p->ResurrectPlayer(0.5f, true);
+        p->SpawnCorpseBones();
+        p->TeleportTo(p->m_homebind);
+        seen.erase(uint64(id));
+    });
+    dead_in_enemy_land_ = std::move(seen);
+}
+
 void WorldBotSpawner::DrivePending(uint32 now_ms, std::vector<Anchor> const&)
 {
     for (auto it = pending_.begin(); it != pending_.end();)
@@ -2328,6 +2374,16 @@ void WorldBotSpawner::DrivePending(uint32 now_ms, std::vector<Anchor> const&)
             {
                 StepOffStack(bot);
                 pd.unstacked = true;
+            }
+            // A bot saved in the other side's land (a raid squad that logged out in Brill) wakes at its home instead: it stood
+            // about in the enemy town as a plain world bot (in game 2026-12-13).
+            if (!drop && bot && bot->IsInWorld() && !bot->IsBeingTeleported() && owner_.SetupDone(guid_low) && bot->IsAlive()
+                && !bot->IsInCombat() && InEnemyLand(bot, bot->GetZoneId()))
+            {
+                TC_LOG_INFO("playerbot.v2", "[world] {} woke in enemy land (zone {}): sent home", bot->GetName(), bot->GetZoneId());
+                bot->TeleportTo(bot->m_homebind);
+                ++it;
+                continue;
             }
             if (drop || (bot && owner_.SetupDone(guid_low) && (!pd.wake || pd.unstacked)))
             {
@@ -4758,7 +4814,7 @@ void WorldBotSpawner::DriveGlobalSpawn(uint32 now_ms, std::vector<Anchor> const&
     query_inflight_ = true;
     query_started_ms_ = now_ms;
     queries_.AddCallback(CharacterDatabase.AsyncQuery(Trinity::StringFormat(
-        "SELECT pv.character_guid_low, c.level, c.race, c.map, c.position_x, c.position_y, c.position_z, c.zone FROM playerbot_v2_character pv "
+        "SELECT pv.character_guid_low, c.level, c.race, c.map, c.position_x, c.position_y, c.position_z FROM playerbot_v2_character pv "
         "JOIN characters c ON c.guid = pv.character_guid_low "
         "WHERE c.level BETWEEN {} AND {} AND c.online = 0 AND pv.distribution_level > 0 {}{}"
         "ORDER BY RAND() LIMIT {}",
@@ -4826,16 +4882,6 @@ void WorldBotSpawner::FinishSpawn(Anchor const& a, std::vector<bool> const& slot
                 in_hub = hub && hub->mapId == f[3].GetUInt32();
             }
             if (start_zone && !::Playerbot::V2::World::RaceFitsStartZone(f[2].GetUInt8(), f[1].GetUInt8(), a.zone)) continue;
-            // World-wide filler: a bot saved in the other side's land (a raid squad that logged out in Brill) is not woken there: it stood
-            // about in the enemy town as a plain world bot (in game 2026-12-13, Alliance bots idle in Brill).
-            if (global)
-                if (AreaTableEntry const* z = sAreaTableStore.LookupEntry(f[7].GetUInt32()))
-                {
-                    uint32 const own = IsAllianceRace(f[2].GetUInt8()) ? FACTION_MASK_ALLIANCE : FACTION_MASK_HORDE;
-                    uint32 const enemy = own == FACTION_MASK_ALLIANCE ? FACTION_MASK_HORDE : FACTION_MASK_ALLIANCE;
-                    if ((z->FactionGroupMask & enemy) && !(z->FactionGroupMask & own))
-                        continue;
-                }
             // A bot logs in where it was saved, before it is placed: one saved where a player can see (an earlier session left it
             // there) appeared there and vanished again a moment later when it was placed (Stormwind, 8 Dec: pairs 57-83 y away).
             if (cfg_.hide_arrivals && SeenAtSavedSpot(f[3].GetUInt32(), f[4].GetFloat(), f[5].GetFloat(), f[6].GetFloat()))
@@ -5201,6 +5247,7 @@ void WorldBotSpawner::OnWorldTick(uint32 now_ms)
     }
 
     DrivePending(now_ms, anchors);
+    DriveSendHome(now_ms);
     DriveSquads(now_ms, anchors);
     DriveDespawn(now_ms, keep_anchors);
     // While a step down (or Off) still has world bots logging out, nothing new comes: a new bot would only be logged out again.
