@@ -4758,7 +4758,7 @@ void WorldBotSpawner::DriveGlobalSpawn(uint32 now_ms, std::vector<Anchor> const&
     query_inflight_ = true;
     query_started_ms_ = now_ms;
     queries_.AddCallback(CharacterDatabase.AsyncQuery(Trinity::StringFormat(
-        "SELECT pv.character_guid_low, c.level, c.race, c.map, c.position_x, c.position_y, c.position_z FROM playerbot_v2_character pv "
+        "SELECT pv.character_guid_low, c.level, c.race, c.map, c.position_x, c.position_y, c.position_z, c.zone FROM playerbot_v2_character pv "
         "JOIN characters c ON c.guid = pv.character_guid_low "
         "WHERE c.level BETWEEN {} AND {} AND c.online = 0 AND pv.distribution_level > 0 {}{}"
         "ORDER BY RAND() LIMIT {}",
@@ -4826,6 +4826,16 @@ void WorldBotSpawner::FinishSpawn(Anchor const& a, std::vector<bool> const& slot
                 in_hub = hub && hub->mapId == f[3].GetUInt32();
             }
             if (start_zone && !::Playerbot::V2::World::RaceFitsStartZone(f[2].GetUInt8(), f[1].GetUInt8(), a.zone)) continue;
+            // World-wide filler: a bot saved in the other side's land (a raid squad that logged out in Brill) is not woken there: it stood
+            // about in the enemy town as a plain world bot (in game 2026-12-13, Alliance bots idle in Brill).
+            if (global)
+                if (AreaTableEntry const* z = sAreaTableStore.LookupEntry(f[7].GetUInt32()))
+                {
+                    uint32 const own = IsAllianceRace(f[2].GetUInt8()) ? FACTION_MASK_ALLIANCE : FACTION_MASK_HORDE;
+                    uint32 const enemy = own == FACTION_MASK_ALLIANCE ? FACTION_MASK_HORDE : FACTION_MASK_ALLIANCE;
+                    if ((z->FactionGroupMask & enemy) && !(z->FactionGroupMask & own))
+                        continue;
+                }
             // A bot logs in where it was saved, before it is placed: one saved where a player can see (an earlier session left it
             // there) appeared there and vanished again a moment later when it was placed (Stormwind, 8 Dec: pairs 57-83 y away).
             if (cfg_.hide_arrivals && SeenAtSavedSpot(f[3].GetUInt32(), f[4].GetFloat(), f[5].GetFloat(), f[6].GetFloat()))
