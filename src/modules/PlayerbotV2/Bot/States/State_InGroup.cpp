@@ -139,7 +139,9 @@ void DispatchInGroup(BotAI& ai,
 
     // A raid squad or town raid member keeps its party (buffs, heals) but not the party's follow and wait: its own rule
     // (idle:raid_squad) takes it to the fight. Grouped members stood still beside their leader (Razor Hill, 13 Dec).
-    if (::Playerbot::V2::Squads::Board::Get().Has(snapshot.guid().GetCounter()))
+    // Only out of combat: in a fight the party's own assist and defence run as for any group (a member left without them stood
+    // and took the hits while its leader fought, Tirisfal 13 Dec).
+    if (!snapshot.in_combat() && ::Playerbot::V2::Squads::Board::Get().Has(snapshot.guid().GetCounter()))
         return;
 
     // Auto-accept any pending player-summon dialog (warlock ritual, meeting
