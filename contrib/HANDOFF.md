@@ -138,3 +138,4 @@
 - 해결: 습격대가 플레이어를 노릴 때 배치 안 되던 원인 = PlaceNear의 RaceFitsStartZone(시작 지역엔 그 종족만). 습격대 멤버는 PlaceNear(..., squad=true)로 건너뜀.
 - 공격대 습격 2단계(Playerbot.World.Raid.*, contrib/raid/zz-raid.conf): WorldBotSpawner::DriveRaids. 마을 18곳(여관 주인 entry로 위치를 찾음, 대도시 6곳 포함). 55~60레벨 15~30명 로그인 → SetupDone 뒤 마을 90y 밖으로 TeleportTo → 강화 장비 → Squads 보드에 raid=true 링크(idle:raid_squad가 근처 적(경비병 포함) 공격, 없으면 여관으로 진군). DefenseBoard로 그 진영 자유 월드 봇이 DefenseRadius 안이면 idle:town_defense(704)로 모여 싸움. 전 서버 공지(시작·도착·격퇴·철수). 5분의 4가 쓰러지면 격퇴.
 - 습격대 수정(2026-12-13): (1) 서 있기만 함 = idle:world_pvp_flag가 PvP 깃발을 끄고 idle:raid_squad가 켜려다 매 틱 return → WantsPvpFlag가 습격대원은 true, raid_squad는 깃발을 요청만 하고 계속 진행. (2) 서버 쪽에서도 UpdatePvP(true,true)로 깃발(칼 커서). (3) 습격대 첫 멤버가 떨어진 자리(Squad.has_land)에 나머지를 TeleportTo해서 같이 옴.
+- PvP 서버 자동 깃발 수정: Player::UpdateHostileAreaState가 최신 규칙(분쟁 지역은 전쟁 모드일 때만, 적 땅은 EnemiesPvPFlagged 지역 플래그가 있을 때만)이라 클래식 데이터에선 아무도 자동 깃발이 안 됨. PvP 서버면 분쟁 지역과 상대 진영 땅에서 IsInHostileArea=true.

@@ -8507,7 +8507,14 @@ void Player::UpdateHostileAreaState(AreaTableEntry const* area)
     {
         if (area)
         {
+            FactionTemplateEntry const* ownFaction = GetFactionTemplateEntry();
             if (InBattleground() || area->GetFlags().HasFlag(AreaFlags::CombatZone) || (area->PvpCombatWorldStateID != -1 && WorldStateMgr::GetValue(area->PvpCombatWorldStateID, GetMap()) != 0))
+                pvpInfo.IsInHostileArea = true;
+            // Classic PvP realm (custom): everyone is flagged in a contested zone and in the other side's land. The modern rules below
+            // flag a contested zone only in War Mode and the other side's land only with an area flag the classic data lacks, so on
+            // this realm nobody was ever flagged outside a battleground (in game 2026-12-13: an Alliance bot in the Wetlands).
+            else if (sWorld->IsPvPRealm() && (area->GetFlags().HasFlag(AreaFlags::Contested)
+                || (ownFaction && (ownFaction->EnemyGroup & area->FactionGroupMask) && !(ownFaction->FriendGroup & area->FactionGroupMask))))
                 pvpInfo.IsInHostileArea = true;
             else if (IsWarModeLocalActive() || (area->GetFlags().HasFlag(AreaFlags::EnemiesPvPFlagged)))
             {
