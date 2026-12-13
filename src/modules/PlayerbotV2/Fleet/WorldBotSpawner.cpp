@@ -1767,6 +1767,9 @@ void WorldBotSpawner::DriveSquads(uint32 now_ms, std::vector<Anchor> const& anch
                     CustomHooks::GearUpRaider(bot, cfg.refine_min, cfg.refine_max);
                 q.geared.insert(id);
             }
+            // flagged for PvP from the start, so the player can strike first (the sword cursor)
+            if (!pending_.contains(id) && !bot->IsBeingTeleported() && !bot->IsPvP())
+                bot->UpdatePvP(true, true);
         }
 
         // the prey: still there? Else the next enemy near the squad (the hunt goes on wherever they are)
@@ -2077,6 +2080,8 @@ void WorldBotSpawner::DriveRaids(uint32 now_ms, std::vector<Anchor> const& ancho
                 r.placed.insert(id);
                 continue;
             }
+            if (!bot->IsPvP())
+                bot->UpdatePvP(true, true);
             if (!r.geared.contains(id) && bot->GetMapId() == r.map)
             {
                 if (CustomHooks::GearUpRaider)
@@ -2172,9 +2177,34 @@ void WorldBotSpawner::DrivePending(uint32 now_ms, std::vector<Anchor> const&)
                 ++n_abandoned_;
                 continue;
             }
-            bool const squad_member = std::any_of(squads_.begin(), squads_.end(), [guid_low](Squad const& q)
-                { return std::find(q.members.begin(), q.members.end(), guid_low) != q.members.end(); });
-            if (!bot->IsInCombat() && bot->IsAlive() && PlaceNear(bot, anchor, squad_member))
+            Squad* squad = nullptr;
+            for (Squad& q : squads_)
+                if (std::find(q.members.begin(), q.members.end(), guid_low) != q.members.end()) { squad = &q; break; }
+            bool placed_now = false;
+            if (!bot->IsInCombat() && bot->IsAlive())
+            {
+                if (squad && squad->has_land && squad->land_map == anchor->GetMapId())
+                {
+                    // the rest of a raid squad lands next to its first member: they come as one
+                    last_place_x_ = squad->lx + frand(-3.0f, 3.0f);
+                    last_place_y_ = squad->ly + frand(-3.0f, 3.0f);
+                    last_place_z_ = squad->lz;
+                    last_place_dist_ = anchor->GetDistance2d(last_place_x_, last_place_y_);
+                    bot->TeleportTo(squad->land_map, last_place_x_, last_place_y_, last_place_z_ + 0.5f, bot->GetOrientation());
+                    placed_now = true;
+                }
+                else if (PlaceNear(bot, anchor, squad != nullptr))
+                {
+                    placed_now = true;
+                    if (squad)
+                    {
+                        squad->has_land = true;
+                        squad->land_map = anchor->GetMapId();
+                        squad->lx = last_place_x_; squad->ly = last_place_y_; squad->lz = last_place_z_;
+                    }
+                }
+            }
+            if (placed_now)
             {
                 // The teleport lands after this call, so the bot's own position and zone are still where it logged in: the line names the
                 // destination (and the anchor's zone), and "was" is the position it came from.

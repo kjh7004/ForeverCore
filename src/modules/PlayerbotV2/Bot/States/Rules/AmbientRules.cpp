@@ -136,6 +136,9 @@ static bool FreeWorldBotForPvp(BotSnapshotView const& s)
 // A bot whose button was turned on here and whose temper is no longer flagged (the setting changed, a normal realm now) turns it off.
 static bool WantsPvpFlag(BotSnapshotView const& s)
 {
+    // a raid squad or town raid member is always flagged (it came to fight; idle:raid_squad asks for the flag too)
+    if (V2::Squads::Board::Get().Has(s.guid().GetCounter()))
+        return true;
     F::LiveWorldPvp const w = F::CurrentWorldPvp();
     return F::IsPvpFlagged(w.cfg, w.realm, uint64(s.bot_id()));
 }
@@ -243,11 +246,10 @@ bool RaidSquadFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&
     if (!l)
         return false;
     ai.set_last_rule_fired("idle:raid_squad");
+    // Ask for the PvP flag but go on: when the flag does not come (the world thread also sets it), returning here every tick
+    // left the squad standing where it landed (in game 2026-12-13).
     if (!s.pvp_wanted())
-    {
         emit.set_pvp(true);
-        return true;
-    }
     if (l->map != s.map_id())
         return true;   // the target is elsewhere: wait for the squad to end (the world thread sends it home)
 

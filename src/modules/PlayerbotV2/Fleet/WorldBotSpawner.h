@@ -184,6 +184,9 @@ private:
         bool ending = false;
         bool alliance = false;      // the squad's faction
         std::unordered_set<uint64> geared;
+        bool has_land = false;      // where its first member landed: the others land next to it, so the squad comes as one
+        uint32 land_map = 0;
+        float lx = 0, ly = 0, lz = 0;
     };
     std::vector<Squad> squads_;
     std::unordered_map<uint64, uint32> squad_next_ms_;   // per target player: when a squad may come next
