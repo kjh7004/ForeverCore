@@ -211,6 +211,7 @@ private:
         uint32 ends_ms = 0;
         uint32 next_mood_ms = 0;
         uint32 next_taunt_ms = 0;
+        uint32 gloat_until_ms = 0;  // the prey just fell: the squad mocks over the body until then, then hunts on
         bool attack = false;
         bool announced = false;
         bool ending = false;

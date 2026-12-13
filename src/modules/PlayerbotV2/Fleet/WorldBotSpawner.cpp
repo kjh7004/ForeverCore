@@ -1949,23 +1949,38 @@ void WorldBotSpawner::DriveSquads(uint32 now_ms, std::vector<Anchor> const& anch
         Player* target = ObjectAccessor::FindConnectedPlayer(q.target);
         bool const target_ok = target && target->IsAlive() && HuntGround(target)
             && (!leader || (leader->GetMap() == target->GetMap() && leader->GetDistance2d(target) < cfg.hunt_radius * 1.5f));
+        // The prey just fell near the squad: it mocks over the body for a while (laughs, rude gestures), then hunts on.
+        bool gloating = false;
         if (!target_ok && leader)
         {
             bool const killed = target && !target->IsAlive() && leader->GetMap() == target->GetMap() && leader->GetDistance2d(target) < 60.0f;
-            if (killed && cfg.announce)
-                for (Player* p : RealPlayersNear(leader, 60.0f))
-                    ChatHandler(p->GetSession()).SendSysMessage("|cffff4040[습격대] " + leader->GetName() + "|r: ㅋㅋㅋ 다음!");
-            target = FindSquadPrey(leader, q.alliance, cfg.hunt_radius, q.members);
-            if (target)
+            if (killed && q.gloat_until_ms == 0)
             {
-                q.target = target->GetGUID();
-                q.next_mood_ms = 0;
-                q.announced = false;
+                q.gloat_until_ms = now_ms + 20000u;
+                q.next_taunt_ms = now_ms + 1500u;
             }
+            if (killed && int32(now_ms - q.gloat_until_ms) < 0)
+                gloating = true;
             else
-                target = nullptr;
+            {
+                if (q.gloat_until_ms && cfg.announce)
+                    for (Player* p : RealPlayersNear(leader, 60.0f))
+                        ChatHandler(p->GetSession()).SendSysMessage("|cffff4040[습격대] " + leader->GetName() + "|r: ㅋㅋㅋ 다음!");
+                q.gloat_until_ms = 0;
+                target = FindSquadPrey(leader, q.alliance, cfg.hunt_radius, q.members);
+                if (target)
+                {
+                    q.target = target->GetGUID();
+                    q.next_mood_ms = 0;
+                    q.announced = false;
+                }
+                else
+                    target = nullptr;
+            }
         }
-        if (!target || (leader && !target_ok && !target->IsAlive()))
+        else
+            q.gloat_until_ms = 0;
+        if (!target || (leader && !target_ok && !gloating && !target->IsAlive()))
         {
             // nothing to hunt nearby: the squad goes home a little early
             if (leader && getMSTimeDiff(q.started_ms, now_ms) > 180000u)
@@ -1981,12 +1996,10 @@ void WorldBotSpawner::DriveSquads(uint32 now_ms, std::vector<Anchor> const& anch
         bool const target_real = target->GetSession() && !target->GetSession()->IsBot();
 
         // near the prey: the mood of the minute, the warning, the taunts
-        if (nearest < 45.0f && int32(now_ms - q.next_mood_ms) >= 0)
-        {
-            q.attack = urand(1, 100) <= (target_real ? cfg.attack_pct : cfg.bot_attack_pct);
-            q.next_mood_ms = now_ms + 60000u;
-        }
-        if (cfg.announce && nearest < 80.0f && !q.announced && !live.empty())
+        // An enemy is attacked on sight; the mocking comes after the kill (gloating above).
+        (void)target_real;
+        q.attack = !gloating;
+        if (cfg.announce && !gloating && nearest < 80.0f && !q.announced && !live.empty())
         {
             q.announced = true;
             std::string names;
