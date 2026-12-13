@@ -279,6 +279,23 @@ bool RaidSquadFire(BotSnapshotView const& s, BotAI& ai, GroupSnapshotView const&
             emit.start_attack(foe->guid);
             return true;
         }
+        // An enemy close by but out of sight (behind a wall, inside a house): walk to him instead of standing at the town spot.
+        {
+            NearbyUnit const* hidden = nullptr;
+            float hid_d = 45.0f;
+            for (auto const& u : s.nearby_enemies())
+            {
+                if (u.hp <= 0 || u.untargetable || std::fabs(u.z - rz) > 15.0f) continue;
+                float const d = std::hypot(u.x - rx, u.y - ry);
+                if (d < hid_d) { hid_d = d; hidden = &u; }
+            }
+            if (hidden && hid_d > 3.0f)
+            {
+                if (!emit.move_already_emitted(hidden->x, hidden->y, hidden->z))
+                    emit.move_to(hidden->x, hidden->y, hidden->z, /*run*/ true);
+                return true;
+            }
+        }
         float const angle = float(l->slot) * 0.7f + float(s.bot_id() % 11) * 0.2f;
         float const ring = 6.0f + float(l->slot % 4) * 4.0f;
         float const px = l->x + std::cos(angle) * ring, py = l->y + std::sin(angle) * ring;

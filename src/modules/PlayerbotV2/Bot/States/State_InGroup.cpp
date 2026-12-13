@@ -27,6 +27,7 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include "Fleet/RaidSquads.h"
 #include <unordered_map>
 
 namespace Playerbot::States {
@@ -134,6 +135,11 @@ void DispatchInGroup(BotAI& ai,
 
     // Raid: raise the dead (the owner first) before anything else; out of combat the raid never reaches the idle cascade's ooc_rez.
     if (RaidOocRez(snapshot, ai, group, emit))
+        return;
+
+    // A raid squad or town raid member keeps its party (buffs, heals) but not the party's follow and wait: its own rule
+    // (idle:raid_squad) takes it to the fight. Grouped members stood still beside their leader (Razor Hill, 13 Dec).
+    if (::Playerbot::V2::Squads::Board::Get().Has(snapshot.guid().GetCounter()))
         return;
 
     // Auto-accept any pending player-summon dialog (warlock ritual, meeting
